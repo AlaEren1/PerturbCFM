@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "PerturbCFM: prior-graph-conditioned minibatch optimal-transport flow matching on a negative-binomial latent manifold for Perturb-seq."
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
+license = {text = "MIT"}
 dependencies = [
     # Ranges here; the exact tested set lives in requirements.txt (the lock for reproduction).
     "torch>=2.6.0,<2.16.0",

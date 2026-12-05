@@ -8,6 +8,8 @@
 > Nothing here should be read as evidence that the method works on real biology. That is what the benchmark in
 > [Evaluation](#3-evaluation-protocol) is built to decide.
 
+**Author:** Ali Eren Onay, Kocaeli University, Faculty of Medicine · **Repository:** <https://github.com/AlaEren1/PerturbCFM> · **License:** MIT (see [LICENSE](LICENSE))
+
 ---
 
 ## Contents
@@ -23,6 +25,7 @@
 9. [Limitations and untested paths](#9-limitations-and-untested-paths)
 10. [Repository layout](#10-repository-layout)
 11. [References](#11-references)
+12. [Authors and licence](#12-authors-and-licence)
 
 ---
 
@@ -151,7 +154,7 @@ Requires **Python 3.13** (`scanpy==1.13.0` needs ≥ 3.13 and `PyYAML==6.0.2` do
 CUDA are **untested**.
 
 ```bash
-git clone <your-repository-url> PerturbCFM && cd PerturbCFM
+git clone https://github.com/AlaEren1/PerturbCFM.git && cd PerturbCFM
 uv venv --python 3.13 .venv
 .venv\Scripts\activate                      # Linux / macOS: source .venv/bin/activate
 uv pip install -r requirements.txt          # pinned scientific stack (torch, PyG, POT, scanpy, ...)
@@ -257,7 +260,7 @@ If TrainMean or GraphRidge already approach the noise ceiling on your OOD splits
 * **Untested:** fp16 and every CUDA path (bf16 autocast was tested on CPU only); Linux and macOS; `num_workers > 0` through the trainer; validation wall-time at full scale; the conda environment file.
 * **Dose** is not modelled (not identifiable here); **joint VAE fine-tuning** during the flow phase is not implemented (`freeze_vae_in_flow=false` raises).
 * The data fingerprint does not cover the counts matrix; validation is used both for the GraphRidge penalty and for checkpoint selection, so validation numbers are optimistic (test is used only by `evaluate.py`).
-* **Licence:** none has been chosen yet, so no rights are granted until one is added.
+* **Licence:** MIT (see [LICENSE](LICENSE)). It covers this repository's code and documentation; datasets and third-party packages keep their own licences.
 
 ---
 
@@ -298,3 +301,13 @@ Methods
 * Brody, S., Alon, U. & Yahav, E. How attentive are graph attention networks? *ICLR* (2022). arXiv:2105.14491 (GATv2)
 * Feydy, J. *et al.* Interpolating between optimal transport and MMD using Sinkhorn divergences. *AISTATS*, PMLR 89:2681-2690 (2019). arXiv:1810.08278
 * Flamary, R. *et al.* POT: Python Optimal Transport. *Journal of Machine Learning Research* 22(78):1-8 (2021).
+
+---
+
+## 12. Authors and licence
+
+**Author:** Ali Eren Onay, Kocaeli University, Faculty of Medicine.
+
+**Repository:** <https://github.com/AlaEren1/PerturbCFM>
+
+**Licence:** this project uses the **MIT License**. See [LICENSE](LICENSE); Copyright (c) 2026 Ali Eren Onay. The licence covers this repository's code and documentation. Datasets, and the third-party packages listed in `requirements.txt`, keep their own licences.
