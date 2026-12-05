@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "perturb-cfm"
+dynamic = ["version"]
+description = "PerturbCFM: prior-graph-conditioned minibatch optimal-transport flow matching on a negative-binomial latent manifold for Perturb-seq."
+readme = { text = "See PROJECT_PLAN.md for the full specification.", content-type = "text/plain" }
+requires-python = ">=3.13,<3.14"
+license = { text = "MIT" }
+dependencies = [
+    # Ranges here; the exact tested set lives in requirements.txt (the lock for reproduction).
+    "torch>=2.6.0,<2.16.0",
+    "torch-geometric==2.8.1",
+    "torchdiffeq==0.2.5",
+    "POT==0.9.7",
+    "anndata==0.13.4",
+    "h5py>=3.12.1,<3.15.0",
+    "numpy>=2.1.0,<2.5.0",
+    "scipy>=1.14.1,<1.19.0",
+    "scikit-learn>=1.6.0,<1.10.0",
+    "pandas>=2.2.3,<2.4.0",
+    "PyYAML==6.0.2",
+]
+
+[project.optional-dependencies]
+# Evaluation / baselines / notebooks (installed by requirements.txt as well).
+analysis = [
+    "scanpy==1.13.0",
+    "squidpy==1.8.4",
+    "networkx==3.4.2",
+    "matplotlib>=3.9.2,<3.11.0",
+    "seaborn==0.13.2",
+    "tqdm==4.67.1",
+    "rich==13.9.4",
+]
+dev = [
+    "pytest==8.3.4",
+    "jupyterlab>=4.3.0,<5.0.0",
+    "ipykernel>=6.29.5,<7.0.0",
+]
+
+[tool.setuptools]
+packages = ["perturb_cfm"]
+
+[tool.setuptools.dynamic]
+version = { attr = "perturb_cfm._version.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]  # lets tests import the root-level train.py / evaluate.py
+addopts = "-ra"
+filterwarnings = [
+    "ignore::DeprecationWarning:torch_geometric.*",
+]

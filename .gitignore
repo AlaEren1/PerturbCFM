@@ -1,0 +1,49 @@
+# --- Python ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+build/
+dist/
+.eggs/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Notebooks ------------------------------------------------------------
+.ipynb_checkpoints/
+
+# --- Experiment outputs & data (never commit; regenerate or re-download) ---
+runs/
+data/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.h5ad
+*.h5
+*.loom
+*.npz
+
+# --- Secrets and credentials (never in code or commits) ---------------------
+.env
+.env.*
+*.pem
+*.key
+credentials*
+secrets*
+
+# --- OS / editor ----------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+
+# configs/ and tests/ are tracked on purpose

@@ -1,0 +1,8 @@
+name: perturb-cfm
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+  - pip>=24.2
+  - pip:
+      - -r requirements.txt
