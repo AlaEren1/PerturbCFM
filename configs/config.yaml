@@ -1,0 +1,178 @@
+# =============================================================================
+# PerturbCFM experiment configuration
+#
+# Every key here maps 1:1 onto a dataclass field in perturb_cfm/utils.py.
+# Unknown keys raise an error (a typo must never fall back to a default silently).
+# Run from the project root: relative paths below are relative to the CWD.
+#
+# Defaults target the SYNTHETIC smoke-test dataset (generated on first run).
+# Numbers computed on it are plumbing checks, NOT biological results.
+# To use real data, edit the "dataset-specific" block (see comments).
+# =============================================================================
+
+name: perturbcfm_synthetic
+seed: 42
+output_dir: runs
+device: auto            # auto | cpu | cuda | cuda:N | mps
+deterministic: false    # true = deterministic kernels (slower). PyG scatter stays non-deterministic on CUDA.
+
+# -----------------------------------------------------------------------------
+data:
+  # --- dataset-specific block ------------------------------------------------
+  # Norman 2019 (CRISPRa, K562): default_modality: CRISPRa, label like "CEBPB+KLF1" / "ctrl"
+  # Replogle 2022 (CRISPRi):     default_modality: CRISPRi, singles only
+  h5ad_path: data/synthetic/synthetic_perturbseq.h5ad
+  counts_layer: counts   # RAW integer UMI counts are required (NB likelihood). null reads .X, which
+                         # must then also be raw counts: log-normalised matrices are rejected loudly.
+  perturbation_key: perturbation
+  control_labels: [ctrl, control, non-targeting, nt]
+  combo_separator: "+"
+  context_key: [cell_line]   # obs columns joined into one "context" (cell line / donor / batch); [] = single context
+  modality_key: null         # optional obs column holding CRISPRi / CRISPRa / CRISPRko per cell
+  default_modality: CRISPRa
+  gene_name_key: null        # var column with gene symbols; null = var_names
+  uppercase_genes: true
+
+  # --- filtering & normalisation ---------------------------------------------
+  min_cells_per_perturbation: 20      # guide cell recovery N_p below this is too noisy to evaluate
+  min_train_controls_per_context: 100
+  target_sum: 10000.0                 # log1p(target_sum * x / library_size)
+
+  # --- feature selection: computed on TRAIN cells only; perturbation targets always kept
+  n_top_genes: null                   # null = keep every gene in the file (synthetic data is already small)
+  hvg_cells: train                    # train | train_controls
+
+  loader:
+    perts_per_batch: 16               # groups (context, perturbation) per flow batch
+    cells_per_pert: 64                # B: control cells and perturbed cells per group
+    min_cells_per_group: 8
+    vae_batch_size: 256
+    num_workers: 0                    # keep 0 on Windows (spawn duplicates the matrix per worker)
+    pin_memory: false
+
+  # --- OOD split (gene-level; subgroups are derived, see PerturbSplitManager) ---
+  split:
+    seed: null                        # null = experiment seed
+    unseen_gene_frac: 0.15            # singleton genes held out for test -> subgroup "unseen_single"
+    val_gene_frac: 0.10
+    test_combo_frac: 0.30             # of fully-seen combos -> "combo_seen2" (pure epistasis test)
+    val_combo_frac: 0.10
+    strict_unseen_genes: true         # held-out genes also leave every training combination
+    control_fractions: [0.8, 0.1, 0.1]  # train / val / test control cells (stratified by context)
+
+  # --- leak-free prior graph. GO / STRING are user-supplied files; null = layer absent ---
+  graph:
+    go_annotations_path: data/synthetic/go_annotations.tsv    # gene<TAB>GO term (or .gmt)
+    go_term_min_genes: 5
+    go_term_max_genes: 500
+    go_top_k: 20
+    go_min_jaccard: 0.1
+    string_links_path: data/synthetic/string_links.txt        # protein1 protein2 combined_score
+    string_info_path: data/synthetic/string_info.tsv          # ENSP -> symbol; null if links already use symbols
+    string_min_score: 700
+    use_coexpression: true            # estimated from TRAIN control cells only
+    coexpr_method: pearson            # pearson | spearman
+    coexpr_top_k: 20
+    coexpr_min_abs_corr: 0.1
+    coexpr_max_cells: 20000
+    go_weight: 1.0
+    string_weight: 1.0
+    coexpr_weight: 1.0
+    include_prior_only_genes: false   # true also adds GO/STRING genes that are neither measured nor perturbed
+    spectral_dim: 16
+    pathway_dim: 16
+
+  # --- synthetic generator (used only when h5ad_path does not exist) ---------
+  synthetic:
+    generate_if_missing: true
+    n_genes: 500
+    n_single_perts: 40
+    n_combo_perts: 40
+    n_contexts: 2
+    n_modules: 12
+    cells_per_pert_min: 60
+    cells_per_pert_max: 160
+    n_control_cells_per_context: 1500
+    mean_umi_per_gene: 4.0
+    modality: CRISPRa
+    label_style: plain                # plain | gears  ("A+ctrl" for singletons)
+    seed: null                        # null = experiment seed
+
+# -----------------------------------------------------------------------------
+# Model hyperparameters (contract for perturb_cfm/model.py)
+model:
+  vae:                                # Module A: NBManifoldVAE
+    latent_dim: 64
+    hidden_dims: [512, 256]
+    context_embed_dim: 16
+    dropout: 0.1
+    beta_kl: 0.01                     # beta=1 -> posterior collapse (0 active dims) on the synthetic data; always check active_units
+    dispersion: gene                  # gene | gene-context
+    log1p_weight: 0.0                 # optional log1p consistency head (0 = off, Eq. 2.3 is NB + KL only)
+    flow_latent: mean                 # mean | sample: latents fed to OT-CFM
+  perturb_encoder:                    # Module B: EpistaticGATv2Encoder
+    hidden_dim: 128                   # d_p
+    learnable_node_dim: 32
+    n_gat_layers: 2
+    gat_heads: 4
+    n_set_layers: 2
+    set_heads: 4
+    dropout: 0.1
+    use_edge_attr: true
+    use_basal_expression: true
+    node_embed_dropout: 0.5           # makes unseen target genes in-distribution at test time
+    use_hill: true                    # learnable Hill saturation (dosage + combination); false = ablation
+    hill_k_init: 1.0
+    hill_n_init: 1.5
+  vector_field:                      # Module C: AdaLNZeroVectorField
+    hidden_dim: 512
+    depth: 6
+    time_embed_dim: 128
+    context_embed_dim: 16
+    mlp_ratio: 4.0
+    dropout: 0.0
+  ot:                                 # minibatch OT coupling + conditional path
+    method: exact                     # exact (EMD) | sinkhorn
+    reg: 0.05                         # Sinkhorn epsilon, relative to the mean squared cost
+    sigma_min: 0.01
+  cfg:                                # causal classifier-free guidance
+    p_drop: 0.1
+    guidance_weight: 1.0
+  ode:                                # inference-time ODE integration
+    solver: dopri5                    # euler | midpoint | rk4 | dopri5
+    rtol: 1.0e-4
+    atol: 1.0e-5
+    n_steps: 20                       # fixed-step solvers only
+
+# -----------------------------------------------------------------------------
+train:
+  # Phase 1: NBManifoldVAE warm-up
+  vae_steps: 3000
+  vae_lr: 1.0e-3
+  kl_warmup_steps: 1000
+  # Phase 2: perturbation encoder + vector field
+  flow_steps: 20000
+  flow_lr: 3.0e-4
+  freeze_vae_in_flow: true
+  lambda_nspb: 0.1
+  nspb_variance_floor: 1.0e-3
+  # shared
+  weight_decay: 1.0e-4
+  grad_clip: 1.0
+  warmup_steps: 500
+  min_lr_ratio: 0.01
+  ema_decay: 0.999
+  amp: none                           # none | bf16 | fp16
+  log_every: 50
+  eval_every: 500
+  n_val_batches: 20
+  checkpoint_every: 1000
+  keep_last: 3
+  monitor: val/pds                    # selects best.pt; key + mode are validated against the metric direction
+  monitor_mode: max
+  early_stop_metrics: [val/pds, val/sinkhorn_skill]   # stop when none improved by min_delta for `patience` evaluations
+  patience: 10                        # in evaluations (x eval_every steps). Few val perturbations => noisy: see the warning at start-up
+  min_delta: 1.0e-3
+  val_max_cells: 200                  # control cells per condition in the in-training validation evaluator
+  min_active_frac: 0.25               # Phase 1 must end with >= this fraction of active latent dims (posterior-collapse guard)
+  checkpoint_dir: null                # null = <output_dir>/<name>/checkpoints (set this if the project lives in OneDrive)
