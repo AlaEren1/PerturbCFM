@@ -15,7 +15,7 @@ STEP 3 (core code) and STEP 4 (notebooks, README, git) are complete. What is mis
 | `perturb_cfm/baselines.py` | ControlMean, **TrainMean (added)**, Additive, GraphRidge |
 | `perturb_cfm/metrics.py` | NS-RMSE, PIE metrics, Sinkhorn divergence / W1 / Fano, evaluator, benchmark suite, model adapter |
 | `train.py`, `evaluate.py` | two-phase trainer + CLI; checkpoint evaluation CLI with `rich` tables |
-| `tests/` | 49 pytest tests (data, baselines, metrics, training, evaluation, repo hygiene); verified in a fresh venv built from the README commands |
+| `tests/` | 65 pytest tests (data, baselines, metrics, training, evaluation, repo hygiene); verified in a fresh venv built from the README commands |
 | `dev_checks/` | exploratory/regression scripts and the evidence for design decisions (not pytest) |
 | `notebooks/` | `01_perturbseq_eda`, `02_trajectory_viz`: committed WITHOUT outputs, executed end to end in a copy (0 errors); no training code (tested) |
 | `README.md`, `configs/smoke.yaml` | PI-facing README (all commands run, numbers measured, references verified by search); 1-minute CPU smoke config |
@@ -95,36 +95,44 @@ equivalent, not bit-identical (batch order is not replayed); the data fingerprin
 assignment, **not the counts matrix**; trainer test-isolation is by construction (a source-text test), not a leak experiment;
 validation is used twice (GraphRidge alpha, checkpoint selection), so validation numbers are optimistic.
 
-## Real data: Norman et al. 2019 (scPerturb), first baselines run, 2026-12-06
+## Real data: Norman et al. 2019 (scPerturb), baselines only, 2026-12-06
 
-* **Source.** Zenodo record 7041849 (scPerturb, CC-BY-4.0). The file `NormanWeissman2019_raw.h5ad` that was asked for does NOT exist there; the Norman file is
+**Data and setup**
+* **Source.** Zenodo record 7041849 (scPerturb, CC-BY-4.0). The file `NormanWeissman2019_raw.h5ad` that was first asked for does NOT exist there; the Norman file is
   `NormanWeissman2019_filtered.h5ad` (698.7 MB, md5 c870e6967d91c017d9da827bab183cd6, verified). Its `.X` holds RAW integer UMI counts (checked), 111,445 cells x 33,694 genes.
   Mapping read off the data: `obs["perturbation"]`, control = `control`, separator `_` (105 singles + 131 doubles + control = 237 labels), single context (K562), CRISPRa.
-  Config: `configs/norman.yaml` (new file; `config.yaml` stays the synthetic default). Data are NOT in git (`data/` is ignored); recreate with the fetch script
-  (a scratch script, not in the repo: download -> verify md5 -> inspect -> build with counts in `layers["counts"]`).
+* **Reproduce.** `python -I scripts/fetch_norman.py download|inspect|build` and `python -I scripts/fetch_priors.py --dest data/priors`; config `configs/norman.yaml` (`config.yaml` stays the
+  synthetic default). Data are NOT in git (`data/` is ignored). Priors manifest (URLs, sha256, counts) is written to `data/priors/priors_manifest.json`.
 * **Memory.** The 2.9 GB sparse matrix needed ~10 GB at peak in the old setup (full normalised copies in HVG selection, two temporaries in the raw-count gate) on a 7.8 GB machine.
   HVG statistics and the gate now run in chunks (tested identical); setup takes ~30 s.
 * **Split (seed 42).** train 128 perturbations, val 41, test 67 (16 unseen_single, 5 combo_seen0, 22 combo_seen1, 24 combo_seen2). 3 target genes (C19orf26, C3orf72, KIAA1804) are
   renamed aliases absent from the gene list (unmeasured targets); all three landed in the test singles.
-* **Prior graph is nearly empty.** No GO/STRING files configured; co-expression among K562 controls gives 46% isolated nodes and only 40% of target genes with an edge.
-  GraphRidge therefore carries no graph information (it does not beat TrainMean).
-* **The 2000 'HVGs' are mostly unexpressed genes** (72% have control mean log-norm < 0.01). The Seurat-style ranking has no minimum-expression filter, so rare genes with spurious
-  dispersion fill the panel. This is a pipeline weakness, not yet fixed (candidate: `hvg_min_mean`).
-* **Tier-1 variance-weighted metrics are invalid on this panel**: the data-driven floor collapsed to tau0^2 = 1e-7 (NS-skill down to -1600; noise-ceiling `pearson_w` 0.28 -> 0.90 as the
-  floor goes 1e-7 -> 0.1). A guard now warns (log, result meta, report, evaluate.py). Use sigma-independent metrics here.
-* **Baseline results that DO hold (test, 67 perturbations, mean over perturbations; split-half ceiling in brackets):**
-  Pearson of the shift: TrainMean 0.495, GraphRidge 0.478, GraphRidge+PCA10 0.550, Additive 0.537 [0.903]; Spearman 0.230 / 0.213 / 0.261 / 0.271 [0.563]; PDS 0.50 / 0.54 / 0.71 / 0.83 [0.99].
-  `combo_seen2`: Additive reaches 0.89 of a 0.93 ceiling (almost no headroom on total shift). `unseen_single`: best baseline 0.43 vs ceiling 0.86, and PDS of every baseline stays near the
-  null (~0.72): this is where a model could show value. A total-shift correlation does not test epistasis; a "gain over additive" metric is still missing.
-* **Not done:** Tier 3 on real data (Sinkhorn on 67 conditions x 6 predictors did not finish in 13 minutes; the evaluator has no progress counter), any model training on Norman, GO/STRING priors.
-* **Incident.** The dev-check scripts used `rmtree(ROOT / "data")` and wiped the downloaded data when run for regression; data were restored (md5 re-verified, results reproduced exactly)
-  and the scripts now delete only `data/synthetic` (test-enforced).
-* **Unpushed:** 5 local commits on top of the public `main` (memory-bounded setup, Tier-1 guard, norman.yaml, dev_checks fix, this note) have NOT been pushed.
+
+**What the first run exposed, and the fixes (same day)**
+* **HVG panel was 72% barely-expressed genes** (control mean log-norm < 0.01) because the Seurat-style ranking had no minimum-expression filter. FIXED: `data.hvg_min_mean`
+  (mean RAW UMI per training cell; targets always kept; default 0 = off). Sweep on Norman: thresholds >= 0.02 remove the collapse; 0.05 chosen (0.7% of genes < 0.01, 2.0% < 0.05).
+* **Tier-1 variance-weighted metrics were invalid** (tau0^2 = 1e-7, NS-skill down to -1600; noise-ceiling `pearson_w` 0.28 -> 0.90 depending on the floor). With the panel fixed tau0^2 = 4.3e-4,
+  0.3% of (condition, gene) pairs have SE^2 < 1e-6 (was 60%), the guard is quiet. The guard (log, result meta, report, evaluate.py) stays for other sparse panels.
+* **Prior graph was almost empty** (co-expression only: 46% isolated nodes, 40% of targets with an edge). FIXED by GO (BP, goa_human.gaf: 204k annotations) + STRING v12 (score >= 700,
+  236,930 pairs over 16,201 genes, filtered by `scripts/fetch_priors.py`): 2060 nodes, 18,266 fused undirected edges (GO 7,481 / STRING 5,755 / co-expression 6,851), **16.7% isolated nodes,
+  93% of target genes with an edge, 75% of the 16 HELD-OUT genes with a GO/STRING edge** (GO 62%, STRING 56%, co-expression 19%). Gene coverage is partial because the dataset uses older symbols.
+
+**Baseline results on the fixed setup (test, 67 perturbations, mean over perturbations; split-half ceiling in brackets)**
+* Pearson of the shift, all: TrainMean 0.519, Additive 0.525, GraphRidge 0.595, GraphRidge+PCA10 0.635 [0.851]. Spearman: 0.445 / 0.448 / 0.519 / 0.554 [0.696]. PDS: 0.500 / 0.817 / 0.718 / 0.788 [0.983].
+* `combo_seen2`: Additive reaches 0.877 of an 0.890 ceiling (no headroom on total shift; PDS 0.98). `unseen_single` (n = 16): TrainMean 0.458, GraphRidge 0.444, PCA10 0.445 [0.795]; PDS 0.72-0.76 (null 0.73):
+  this is where a model could show value.
+* **Ablation (same panel, priors off vs on):** GraphRidge minus TrainMean = -0.011 with co-expression only, +0.076 with GO + STRING (Pearson, all); on `unseen_single` -0.039 -> -0.014. So the priors,
+  not the HVG fix, put information into the graph; they do not yet help a linear model on unseen genes.
+* A total-shift correlation does not test epistasis; a "gain over additive" metric is still missing. One split (seed 42): differences of a few hundredths are noise.
+
+**Not done / open**
+* Tier 3 on Norman (Sinkhorn on 67 conditions x 6 predictors did not finish in 13 minutes; the evaluator has no progress counter), any model training on Norman, multiple seeds / splits.
+* Incident: the dev-check scripts once wiped `data/` (they did `rmtree(ROOT / "data")`); data were restored (md5 re-verified, results reproduced exactly) and the scripts now delete only
+  `data/synthetic` (test-enforced).
 
 ## Next steps (not started)
 
-1. Real data: obtain a Perturb-seq `.h5ad` with raw UMI counts in `layers["counts"]`; inspect `obs`; edit the dataset block of
-   `config.yaml`; first run `evaluate.py` on baselines only to see what the benchmark says before trusting the model.
+1. Real data (Norman) is wired up; next: train PerturbCFM on it (GPU recommended: ~1.1 s/step at default size on this CPU), compare with the baselines above, multiple seeds, "gain over additive" metric, Tier 3 with a progress counter.
 2. DONE: MIT licence chosen by the author (LICENSE, `license` in pyproject.toml), author / affiliation / repository URL added to the README; repository: https://github.com/AlaEren1/PerturbCFM (public).
 3. Port the model-side scratch checks (`dev_checks/check_model_units.py`) into `tests/` as pytest.
 4. Decide `EvalConfig` placement in the YAML schema.

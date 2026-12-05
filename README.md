@@ -2,8 +2,8 @@
 
 **Predicting single-cell transcriptional responses to genetic perturbations with prior-graph-conditioned, minibatch optimal-transport flow matching on a count-aware latent space.**
 
-> **Status: research code, version 0.1.0. Validated on synthetic data only: there is no real-data result yet.**
-> The pipeline (data → training → evaluation) runs end to end and is covered by 49 automated tests, but on the bundled
+> **Status: research code, version 0.1.0. The model has only been trained on synthetic data; on real data (Norman et al. 2019) only the baseline benchmark has been run so far.**
+> The pipeline (data → training → evaluation) runs end to end and is covered by 65 automated tests, but on the bundled
 > synthetic data the smoke-trained model does **not** beat simple baselines (see [Results so far](#6-results-so-far-and-what-they-do-and-do-not-mean)).
 > Nothing here should be read as evidence that the method works on real biology. That is what the benchmark in
 > [Evaluation](#3-evaluation-protocol) is built to decide.
@@ -159,7 +159,7 @@ uv venv --python 3.13 .venv
 .venv\Scripts\activate                      # Linux / macOS: source .venv/bin/activate
 uv pip install -r requirements.txt          # pinned scientific stack (torch, PyG, POT, scanpy, ...)
 uv pip install -e . --no-deps               # the perturb_cfm package
-pytest tests                                # 49 tests, about 2 minutes on a CPU
+pytest tests                                # 65 tests, about 2 minutes on a CPU
 ```
 
 * The default PyPI `torch` wheel is used (CPU on Windows). For a GPU, install the matching CUDA build of PyTorch first; this path is untested here.
@@ -217,7 +217,28 @@ Test split, 14 perturbations (4 `unseen_single`, 1 `combo_seen0`, 6 `combo_seen1
 * The synthetic generator is negative-binomial by construction, and no GO/STRING prior here comes from real annotation.
 * Checkpoint selection on validation PDS is noisy at this scale (7 validation perturbations); `val/flow_loss` is the more stable signal (see `PROGRESS.md`).
 
-The step that matters next is running the baselines on a real dataset *before* trusting any model (snippet in the next section).
+### Real data: baselines on Norman et al. (2019), no model trained yet
+
+K562 CRISPRa Perturb-seq (scPerturb release, Zenodo [10.5281/zenodo.7041849](https://doi.org/10.5281/zenodo.7041849)): 111,445 cells, 2,057 genes kept by a minimum-expression HVG filter
+(`hvg_min_mean = 0.05` UMI/cell) plus 3 unmeasured targets. Prior graph = GO biological process + STRING v12 (score ≥ 700) + training-control co-expression: 16.7% isolated nodes, and 75% of the
+held-out test genes have a GO or STRING edge. One split (seed 42), test = 67 perturbations (16 `unseen_single`, 5 `combo_seen0`, 22 `combo_seen1`, 24 `combo_seen2`). Mean over perturbations;
+metrics that do not depend on the noise estimate:
+
+| predictor | Pearson of the shift, all | Pearson, `unseen_single` | Spearman, all | PDS, all |
+|---|---|---|---|---|
+| ControlMean (no change) | 0.000 | 0.000 | 0.000 | 0.500 |
+| TrainMean | 0.519 | 0.458 | 0.445 | 0.500 |
+| Additive | 0.525 | 0.000 (no information) | 0.448 | 0.817 |
+| GraphRidge | 0.595 | 0.444 | 0.519 | 0.718 |
+| GraphRidge + PCA10 | 0.635 | 0.445 | 0.554 | 0.788 |
+| split-half noise ceiling | 0.851 | 0.795 | 0.696 | 0.983 |
+
+* **Additive already reaches the ceiling for seen combinations**: on `combo_seen2` Pearson 0.877 against a 0.890 ceiling and PDS 0.98, so there is almost no headroom for total-shift correlation there. A total-shift correlation does not test epistasis.
+* **Headroom is on unseen genes**: for the 16 `unseen_single` perturbations every baseline (about 0.45) is far from the ceiling (0.80), and PDS stays near the null (0.73 to 0.76).
+* **The priors matter, but not enough for unseen genes.** GraphRidge minus TrainMean is +0.076 with GO + STRING and −0.011 with co-expression alone (same panel); on `unseen_single` it stays at −0.014.
+* One split and 16 unseen singles: treat differences of a few hundredths as noise. The variance-weighted metrics (`ns_skill`, `pearson_w`) are reliable on this panel only because of the HVG filter; the evaluator warns when they are not.
+
+The step that matters next is training the model on this data and comparing it with these baselines (a model that cannot beat Additive on seen combinations and TrainMean on unseen genes has not earned its complexity).
 
 ---
 
@@ -227,8 +248,8 @@ Checklist (details in `configs/config.yaml`):
 
 1. An `.h5ad` with **raw integer UMI counts** in `layers["counts"]` (or `X`). Log-normalised matrices are refused on purpose, because the negative-binomial likelihood would train on them without error and be meaningless.
 2. Inspect `adata.obs` yourself for the perturbation column, the **control label** and the combination separator (default `+`), and for the column(s) that define a *context*; set `data.perturbation_key`, `control_labels`, `combo_separator`, `context_key`.
-3. Set `data.n_top_genes` (the default `null` keeps every gene and is meant for the small synthetic file) and the CRISPR `default_modality`.
-4. Prior sources are optional and user-supplied (GO annotations as TSV / GMT / GAF, STRING links + info; a path of `null` means the source is absent, and nothing is downloaded). Co-expression from training controls is on by default. A configured source that yields no edges raises an error instead of silently running without it.
+3. Set `data.n_top_genes` (the default `null` keeps every gene and is meant for the small synthetic file), the CRISPR `default_modality`, and on real data **`data.hvg_min_mean` (about 0.05)**: without a minimum-expression filter the dispersion ranking fills the panel with barely-expressed genes (72% of it on Norman) and the variance-weighted metrics become meaningless.
+4. Prior sources are optional and user-supplied (GO annotations as TSV / GMT / GAF, STRING links; a path of `null` means the source is absent). Co-expression from training controls is on by default and is sparse on homogeneous cell lines (46% isolated nodes on Norman), so GO / STRING matter. `scripts/fetch_priors.py` downloads human GO annotations and STRING v12 (high-confidence, gene symbols) with a provenance manifest; `scripts/fetch_norman.py` prepares the Norman data; `configs/norman.yaml` is the worked example. A configured source that yields no edges raises an error instead of silently running without it.
 5. **Run the baselines first**, with no model:
 
 ```python
@@ -248,7 +269,7 @@ If TrainMean or GraphRidge already approach the noise ceiling on your OOD splits
 
 * Seeds are set from the config (`seed`, `deterministic`); the resolved config, split assignment, gene list, prior graph and data checksum are saved with every run (`runs/<name>/`).
 * Checkpoints are written atomically and contain weights, optimiser, EMA, scaler, early-stopping state and RNG state; resume (`--resume auto`) is statistically equivalent to an uninterrupted run, not bit-identical (batch order is not replayed).
-* `pytest tests` (49 tests): config validation, leak-free splits and prior graph, baselines, every metric against a known truth (including oracle / null sensitivity controls),
+* `pytest tests` (65 tests): config validation, leak-free splits and prior graph, baselines, every metric against a known truth (including oracle / null sensitivity controls),
   training (two phases, collapse guard, early stopping, resume, bf16), evaluation CLI.
 * `dev_checks/` keeps the exploratory scripts behind the design decisions (for example the β sweep showing latent collapse at `β = 1`).
 
@@ -256,7 +277,7 @@ If TrainMean or GraphRidge already approach the noise ceiling on your OOD splits
 
 ## 9. Limitations and untested paths
 
-* **No real-data result.** All numbers above are synthetic plumbing checks.
+* **No model has been trained on real data yet.** The only real-data result is the baseline benchmark on Norman et al. above (one split, 16 unseen singles); the model results shown are synthetic plumbing checks.
 * **Untested:** fp16 and every CUDA path (bf16 autocast was tested on CPU only); Linux and macOS; `num_workers > 0` through the trainer; validation wall-time at full scale; the conda environment file.
 * **Dose** is not modelled (not identifiable here); **joint VAE fine-tuning** during the flow phase is not implemented (`freeze_vae_in_flow=false` raises).
 * The data fingerprint does not cover the counts matrix; validation is used both for the GraphRidge penalty and for checkpoint selection, so validation numbers are optimistic (test is used only by `evaluate.py`).
@@ -267,8 +288,9 @@ If TrainMean or GraphRidge already approach the noise ceiling on your OOD splits
 ## 10. Repository layout
 
 ```
-configs/config.yaml        full-size defaults (typed, strictly validated)      configs/smoke.yaml   CPU smoke test
+configs/config.yaml        full-size defaults (typed, strictly validated)      configs/smoke.yaml   CPU smoke test      configs/norman.yaml   real-data example
 perturb_cfm/               utils.py  dataset.py  model.py  baselines.py  metrics.py
+scripts/                   fetch_norman.py  fetch_priors.py   (download + format data and prior knowledge; run with `python -I`)
 train.py                   two-phase trainer + CLI          evaluate.py   checkpoint evaluation CLI
 notebooks/                 01_perturbseq_eda.ipynb          02_trajectory_viz.ipynb
 tests/                     pytest suite                     dev_checks/   exploratory / regression scripts
