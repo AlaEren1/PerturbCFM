@@ -105,6 +105,9 @@ class RawCountsError(ValueError):
     """The supplied expression matrix is not raw integer UMI counts."""
 
 
+_VALIDATE_CHUNK = 1 << 24  # stored values checked per block by `validate_raw_counts` (bounds the temporary memory)
+
+
 def validate_raw_counts(matrix: Any, source: str = "matrix") -> sp.csr_matrix:
     """Return ``matrix`` as float32 CSR after checking it holds non-negative integers.
 
@@ -119,16 +122,26 @@ def validate_raw_counts(matrix: Any, source: str = "matrix") -> sp.csr_matrix:
     data = csr.data
     if data.size == 0:
         raise RawCountsError(f"{source}: the matrix has no non-zero entries")
-    if not np.isfinite(data).all():
-        raise RawCountsError(f"{source}: contains NaN/inf")
-    if data.min() < 0:
-        raise RawCountsError(f"{source}: contains negative values (min={data.min():.3g}); not raw counts")
-    deviation = np.abs(data - np.rint(data))
-    if deviation.max() > 1e-3:
-        frac = float((deviation > 1e-3).mean())
-        example = data[deviation > 1e-3][:3]
+    # Checked in chunks: a full-size ``np.abs(data - np.rint(data))`` is two extra copies of the matrix, which does not fit
+    # in memory for a 100k-cell dataset (361M stored values = 1.4 GB of data alone).
+    data_min, worst, n_bad, examples = np.inf, 0.0, 0, []
+    for start in range(0, data.size, _VALIDATE_CHUNK):
+        block = data[start : start + _VALIDATE_CHUNK]
+        if not np.isfinite(block).all():
+            raise RawCountsError(f"{source}: contains NaN/inf")
+        data_min = min(data_min, float(block.min()))
+        deviation = np.abs(block - np.rint(block))
+        worst = max(worst, float(deviation.max()))
+        bad = deviation > 1e-3
+        n_bad += int(bad.sum())
+        if len(examples) < 3 and bad.any():
+            examples.extend(block[bad][: 3 - len(examples)].tolist())
+    if data_min < 0:
+        raise RawCountsError(f"{source}: contains negative values (min={data_min:.3g}); not raw counts")
+    if worst > 1e-3:
+        frac = n_bad / data.size
         raise RawCountsError(
-            f"{source}: {frac:.1%} of non-zero entries are non-integer (e.g. {np.round(example, 4).tolist()}), "
+            f"{source}: {frac:.1%} of non-zero entries are non-integer (e.g. {np.round(examples, 4).tolist()}), "
             "so this looks log-normalised or scaled. PerturbCFM needs RAW UMI counts (the Negative Binomial "
             "likelihood is invalid otherwise). Point `data.counts_layer` at a raw-count layer, or rebuild the "
             "dataset from raw counts; do not fall back to log-normalised `.X`."
@@ -229,19 +242,33 @@ def select_highly_variable_genes(
     target_sum: float = 1e4,
     forced: Optional[Iterable[int]] = None,
     n_bins: int = 20,
+    rows: Optional[np.ndarray] = None,
+    chunk_rows: int = 4096,
 ) -> np.ndarray:
     """Seurat-style HVGs: bin genes by mean, z-score log-dispersion within each bin.
 
     Mirrors ``scanpy.pp.highly_variable_genes(flavor="seurat")`` without depending on scanpy
-    (``seurat_v3`` would additionally need ``scikit-misc``). ``counts`` must contain ONLY the
-    cells you are allowed to look at (training cells). Returns sorted column indices:
-    the top ``n_top`` genes united with ``forced`` (so the result may exceed ``n_top``).
+    (``seurat_v3`` would additionally need ``scikit-misc``). Only the cells you are allowed to look at
+    (training cells) may enter: pass a matrix that contains only them, or pass the full matrix together
+    with ``rows`` (the allowed row indices), which avoids copying the matrix. Statistics are accumulated over row
+    chunks, so memory stays bounded for 100k-cell data. Returns sorted column indices: the top ``n_top`` genes
+    united with ``forced`` (so the result may exceed ``n_top``).
     """
-    n_cells, n_genes = counts.shape
-    lib = np.asarray(counts.sum(axis=1)).ravel()
-    norm = sp.csr_matrix(sp.diags(target_sum / np.maximum(lib, 1.0)) @ counts)
-    mean = np.asarray(norm.mean(axis=0)).ravel().astype(np.float64)
-    mean_sq = np.asarray(norm.multiply(norm).mean(axis=0)).ravel().astype(np.float64)
+    n_genes = counts.shape[1]
+    row_index = np.arange(counts.shape[0], dtype=np.int64) if rows is None else np.asarray(rows, dtype=np.int64)
+    n_cells = int(row_index.size)
+    if n_cells == 0:
+        raise ValueError("select_highly_variable_genes: no cells to estimate gene variability from")
+    total = np.zeros(n_genes, dtype=np.float64)
+    total_sq = np.zeros(n_genes, dtype=np.float64)
+    for start in range(0, n_cells, chunk_rows):
+        block = counts[row_index[start : start + chunk_rows]]
+        lib = np.asarray(block.sum(axis=1)).ravel()
+        norm = sp.csr_matrix(sp.diags(target_sum / np.maximum(lib, 1.0)) @ block)
+        total += np.asarray(norm.sum(axis=0)).ravel()
+        total_sq += np.asarray(norm.multiply(norm).sum(axis=0)).ravel()
+    mean = total / n_cells
+    mean_sq = total_sq / n_cells
     var = np.maximum(mean_sq - mean**2, 0.0) * n_cells / max(n_cells - 1, 1)
     mean = np.where(mean == 0, 1e-12, mean)
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -1211,7 +1238,8 @@ class PerturbSeqDataModule:
         keep = valid & ~np.isin(cell_key, list(too_small))
         total_umi = np.asarray(counts.sum(axis=1)).ravel()
         keep &= total_umi > 0
-        counts = counts[np.flatnonzero(keep)]
+        if not keep.all():  # row-indexing copies the whole matrix: skip it when no cell is dropped
+            counts = counts[np.flatnonzero(keep)]
         cell_pert, cell_key = cell_pert[keep], cell_key[keep]
         context_text = context_text[keep]
 
@@ -1251,7 +1279,7 @@ class PerturbSeqDataModule:
             selected = np.arange(counts.shape[1])
         else:
             pool = (split_codes == 0) & (is_ctrl if cfg.hvg_cells == "train_controls" else True)
-            selected = select_highly_variable_genes(counts[np.flatnonzero(pool)], cfg.n_top_genes, cfg.target_sum, forced)
+            selected = select_highly_variable_genes(counts, cfg.n_top_genes, cfg.target_sum, forced, rows=np.flatnonzero(pool))
         counts = counts[:, selected].tocsr()
         genes = [names[i] for i in selected]
         missing_targets = [g for g in all_targets if g not in set(genes)]
