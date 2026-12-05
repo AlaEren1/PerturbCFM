@@ -244,6 +244,7 @@ def select_highly_variable_genes(
     n_bins: int = 20,
     rows: Optional[np.ndarray] = None,
     chunk_rows: int = 4096,
+    min_mean: float = 0.0,
 ) -> np.ndarray:
     """Seurat-style HVGs: bin genes by mean, z-score log-dispersion within each bin.
 
@@ -253,6 +254,11 @@ def select_highly_variable_genes(
     with ``rows`` (the allowed row indices), which avoids copying the matrix. Statistics are accumulated over row
     chunks, so memory stays bounded for 100k-cell data. Returns sorted column indices: the top ``n_top`` genes
     united with ``forced`` (so the result may exceed ``n_top``).
+
+    ``min_mean`` is the Seurat-style minimum-expression filter: only genes whose mean RAW UMI count per allowed cell is at
+    least ``min_mean`` enter the ranking (and the mean-bins are formed among them). Without it, dispersion ranking on a
+    33k-gene matrix is filled by barely-expressed genes whose dispersion is spuriously high (on Norman et al. 72% of a
+    2000-gene panel had a control mean log-norm expression below 0.01). ``forced`` genes (perturbation targets) are always kept.
     """
     n_genes = counts.shape[1]
     row_index = np.arange(counts.shape[0], dtype=np.int64) if rows is None else np.asarray(rows, dtype=np.int64)
@@ -261,9 +267,11 @@ def select_highly_variable_genes(
         raise ValueError("select_highly_variable_genes: no cells to estimate gene variability from")
     total = np.zeros(n_genes, dtype=np.float64)
     total_sq = np.zeros(n_genes, dtype=np.float64)
+    raw_total = np.zeros(n_genes, dtype=np.float64)
     for start in range(0, n_cells, chunk_rows):
         block = counts[row_index[start : start + chunk_rows]]
         lib = np.asarray(block.sum(axis=1)).ravel()
+        raw_total += np.asarray(block.sum(axis=0)).ravel()
         norm = sp.csr_matrix(sp.diags(target_sum / np.maximum(lib, 1.0)) @ block)
         total += np.asarray(norm.sum(axis=0)).ravel()
         total_sq += np.asarray(norm.multiply(norm).sum(axis=0)).ravel()
@@ -275,12 +283,17 @@ def select_highly_variable_genes(
         disp = var / mean
         disp = np.where(disp == 0, np.nan, disp)
         log_disp = np.log(disp)
-    frame = pd.DataFrame({"m": np.log1p(mean), "d": log_disp})
+    eligible = (raw_total / n_cells) >= min_mean
+    if min_mean > 0 and int(eligible.sum()) < n_top:
+        logger.warning("only %d genes have mean raw count >= %g in the allowed cells (n_top_genes = %d): the panel will be smaller than requested", int(eligible.sum()), min_mean, n_top)
+    frame = pd.DataFrame({"m": np.log1p(mean), "d": log_disp}).iloc[np.flatnonzero(eligible)].copy()
     frame["bin"] = pd.cut(frame["m"], n_bins)
     grouped = frame.groupby("bin", observed=True)["d"]
-    z = ((frame["d"] - grouped.transform("mean")) / grouped.transform("std")).to_numpy()
-    z = np.where(np.isfinite(z), z, -np.inf)
+    z_eligible = ((frame["d"] - grouped.transform("mean")) / grouped.transform("std")).to_numpy()
+    z = np.full(n_genes, -np.inf)
+    z[np.flatnonzero(eligible)] = np.where(np.isfinite(z_eligible), z_eligible, -np.inf)
     top = np.argsort(-z, kind="stable")[: min(n_top, n_genes)]
+    top = top[eligible[top]]  # an under-expressed gene may never fill a shortfall
     selected = set(top.tolist()) | set(int(i) for i in (forced or []))
     return np.array(sorted(selected), dtype=np.int64)
 
@@ -1279,7 +1292,7 @@ class PerturbSeqDataModule:
             selected = np.arange(counts.shape[1])
         else:
             pool = (split_codes == 0) & (is_ctrl if cfg.hvg_cells == "train_controls" else True)
-            selected = select_highly_variable_genes(counts, cfg.n_top_genes, cfg.target_sum, forced, rows=np.flatnonzero(pool))
+            selected = select_highly_variable_genes(counts, cfg.n_top_genes, cfg.target_sum, forced, rows=np.flatnonzero(pool), min_mean=cfg.hvg_min_mean)
         counts = counts[:, selected].tocsr()
         genes = [names[i] for i in selected]
         missing_targets = [g for g in all_targets if g not in set(genes)]

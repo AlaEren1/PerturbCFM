@@ -41,6 +41,7 @@ data:
   # --- feature selection: computed on TRAIN cells only; perturbation targets always kept
   n_top_genes: null                   # null = keep every gene in the file (synthetic data is already small)
   hvg_cells: train                    # train | train_controls
+  hvg_min_mean: 0.0                   # min mean RAW UMI/cell (train cells) for a gene to enter the HVG ranking; 0 = off. Use ~0.05 on real data
 
   loader:
     perts_per_batch: 16               # groups (context, perturbation) per flow batch

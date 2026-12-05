@@ -356,6 +356,7 @@ class DataConfig(_ConfigBase):
     # --- feature selection (computed on TRAIN cells only; targets are always kept)
     n_top_genes: Optional[int] = None  # None keeps every gene in the file
     hvg_cells: Literal["train", "train_controls"] = "train"
+    hvg_min_mean: float = 0.0  # minimum mean RAW UMI count per training cell for a gene to enter the HVG ranking (0 = off; targets are always kept)
     # --- nested blocks
     loader: LoaderConfig = field(default_factory=LoaderConfig)
     split: SplitConfig = field(default_factory=SplitConfig)
@@ -369,6 +370,7 @@ class DataConfig(_ConfigBase):
         _require(self.min_train_controls_per_context >= 2, "data.min_train_controls_per_context must be >= 2")
         _require(self.target_sum > 0, "data.target_sum must be > 0")
         _require(self.n_top_genes is None or self.n_top_genes >= 10, "data.n_top_genes must be null or >= 10")
+        _require(self.hvg_min_mean >= 0.0, "data.hvg_min_mean must be >= 0")
 
 
 # --------------------------------------------------------------------------- #
