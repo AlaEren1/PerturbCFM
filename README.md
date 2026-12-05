@@ -1,0 +1,300 @@
+# PerturbCFM
+
+**Predicting single-cell transcriptional responses to genetic perturbations with prior-graph-conditioned, minibatch optimal-transport flow matching on a count-aware latent space.**
+
+> **Status: research code, version 0.1.0. Validated on synthetic data only: there is no real-data result yet.**
+> The pipeline (data → training → evaluation) runs end to end and is covered by 49 automated tests, but on the bundled
+> synthetic data the smoke-trained model does **not** beat simple baselines (see [Results so far](#6-results-so-far-and-what-they-do-and-do-not-mean)).
+> Nothing here should be read as evidence that the method works on real biology. That is what the benchmark in
+> [Evaluation](#3-evaluation-protocol) is built to decide.
+
+---
+
+## Contents
+
+1. [Motivation](#1-motivation)
+2. [Method](#2-method)
+3. [Evaluation protocol](#3-evaluation-protocol)
+4. [Installation](#4-installation)
+5. [Running it](#5-running-it)
+6. [Results so far and what they do and do not mean](#6-results-so-far-and-what-they-do-and-do-not-mean)
+7. [Using your own data](#7-using-your-own-data)
+8. [Reproducibility and testing](#8-reproducibility-and-testing)
+9. [Limitations and untested paths](#9-limitations-and-untested-paths)
+10. [Repository layout](#10-repository-layout)
+11. [References](#11-references)
+
+---
+
+## 1. Motivation
+
+**Virtual-cell modelling** asks for a model that, given a cell state and an intervention, predicts the resulting cell state. Pooled CRISPR
+screens read out in single cells (Perturb-seq) are the main source of training data for this: Norman et al. measured combinatorial
+CRISPRa perturbations in K562 cells, and Replogle et al. performed genome-scale CRISPRi screens. Three facts make the learning problem hard.
+
+* **The observations are unpaired.** Sequencing destroys the cell. For one cell we see either its unperturbed state or its perturbed
+  state, never both, so there are no counterfactual pairs `(x_control, x_perturbed)`, only two *populations* per context: non-targeting
+  controls and the cells carrying perturbation `p`.
+* **The combinatorial space is too large to measure.** `N` genes give `N(N-1)/2` pairs. A useful model must generalise to **unseen
+  genes** and **unseen combinations** of seen genes.
+* **Counts are noisy and the bar is low.** UMI counts are sparse and overdispersed, per-perturbation cell numbers are small, and a recent
+  benchmark found that deep models did not outperform deliberately simple linear and additive baselines (Ahlmann-Eltze et al., 2025). Any
+  new method has to be judged against those baselines, with noise taken into account.
+
+**What PerturbCFM does about this.** It learns a conditional transport map from the control distribution to the perturbed distribution of
+each context. During training, *minibatch optimal transport* **constructs** a pairing between control and perturbed cells under a
+minimal-transport-cost assumption, which turns the two unpaired populations into a regression problem for a velocity field. This works around
+the missing pairs; it does not recover the true counterfactual pairing, and it makes no causal claim. The perturbation enters through an embedding computed from a
+prior gene graph (GO, STRING, training-control co-expression), which is what allows a prediction for a gene that was never perturbed in training.
+
+**What this repository does not claim.** It does not claim causal identification (the "guidance" mechanism is a regularised conditional
+generator), dose-response modelling (dose is not identifiable in Norman- or Replogle-style data), or that a model trained on one cell line transfers to another.
+
+---
+
+## 2. Method
+
+Notation. Context `c` (cell line / batch), perturbation `p = {(u_1, m_1), …, (u_k, m_k)}` with target genes `u_j` and CRISPR modality `m_j`,
+`p = ∅` for non-targeting controls, `G` highly variable genes, raw UMI counts `x ∈ ℕ₀^G`, library size `ℓ = Σ_g x_g` **over the same `G` genes the
+decoder models** (this differs from papers that normalise over the full transcriptome).
+
+```
+ control cells (x0, c)                         prior gene graph  (GO + STRING + train-control co-expression)
+        │                                                  │
+ [A] NB-VAE encoder  q(z0 | x0, c)               [B] GATv2 node states -> set encoder -> e_p
+        │                                                  │
+        └────────── per-(context, perturbation) minibatch OT coupling ──────────┐
+                                                                                ▼
+                              [C] adaLN-Zero vector field   dz/dt = v(z_t, t | e_p, c),   t: 0 -> 1
+                                                                                │
+                                              ODE solve (dopri5) with classifier-free guidance
+                                                                                ▼
+                       [A] NB decoder   x ~ NB( ℓ0 · ρ(z1, c), θ )     (ℓ0 = the control cell's own library size)
+```
+
+### Module A. Negative-binomial manifold VAE (`NBManifoldVAE`)
+
+A VAE embeds cells in a smooth latent space `z ∈ ℝ^d`; the decoder predicts gene frequencies `ρ = softmax(f(z, c))` and per-gene inverse dispersions `θ_g`:
+
+$$
+\log p(x \mid z, \ell, c) = \sum_{g=1}^{G}\Big[\log\tfrac{\Gamma(x_g+\theta_g)}{\Gamma(\theta_g)\Gamma(x_g+1)} + \theta_g \log\tfrac{\theta_g}{\theta_g+\ell\rho_g} + x_g \log\tfrac{\ell\rho_g}{\theta_g+\ell\rho_g}\Big],
+\qquad
+\mathcal{L}_{\text{VAE}} = -\mathbb{E}_{q}\big[\log p\big] + \beta\,\mathrm{KL}\big(q(z\mid x,c)\,\|\,\mathcal{N}(0,I)\big).
+$$
+
+Raw counts are **required** (log-normalised input is refused by a gate). The default is `β = 0.01`, because `β = 1` made the latent collapse to zero
+active dimensions on the synthetic data; the trainer monitors the number of active latent dimensions and refuses to train the flow on a dead latent.
+
+### Module B. Epistatic perturbation encoder (`EpistaticGATv2Encoder`)
+
+1. **Prior graph.** Nodes are genes; edges fuse GO biological-process similarity, STRING interactions and co-expression **estimated from training control cells only**.
+   Node inputs are spectral and pathway features plus a learnable per-gene embedding.
+2. **Message passing.** `L` edge-aware GATv2 layers with residual connections and LayerNorm produce structure-informed gene states `h_u`.
+3. **Set encoder.** For `p = {(u_j, m_j)}` each target becomes a token `h_{u_j} + ψ_mod(m_j)` (+ basal expression of the target), scaled by a
+   learnable Hill-type gate `a_j ∈ (0,1)` (a per-modality efficacy curve, *not* a measured dose-response). Multi-head self-attention mixes the tokens.
+4. **Non-additive pooling.** A sigmoid-gated *sum* over tokens passes through a learnable per-channel signed Hill saturation
+   `V · sign(x)|x|^n / (K^n + |x|^n)`, with `n ≥ 1`. A pairwise term `φ(Σ_{j<r} a_j h_j ⊙ a_r h_r)` is exactly zero for single-gene perturbations.
+   Controls get `e_∅ = 0`.
+
+### Module C. Minibatch OT conditional flow matching (`AdaLNZeroVectorField`, `MinibatchOTSolver`)
+
+* **Coupling.** Each training group is one `(context, perturbation)` with `B` control and `B` perturbed cells. An exact (`ot.emd`) or entropic
+  (Sinkhorn) plan is solved **separately per group**, so control cells are never paired across contexts or perturbations.
+* **Objective.** With paired `(z_0, z_1)`, `t ~ U[0,1]` and `z_t = (1-t) z_0 + t z_1 + σ_min ε`:
+
+$$
+\mathcal{L}_{\text{CFM}} = \mathbb{E}\,\big\| v_\theta(z_t, t \mid e_p, c) - (z_1 - z_0) \big\|^2 .
+$$
+
+* **adaLN-Zero.** `v_θ` is a stack of adaptive-LayerNorm residual blocks modulated by `[t, e_p, c]`, with every block gate and the output layer
+  zero-initialised, so `v_θ ≡ 0` at initialisation and the ODE returns `z_0` exactly (identity **in latent space**; the decoded prediction at
+  initialisation is a reconstruction of the control cell, not the control cell itself).
+* **Classifier-free guidance.** During training `e_p` is replaced by `e_∅` with probability `p_drop`; at inference
+  `v = v(∅) + w (v(e_p) − v(∅))`. Because the null token is trained against *perturbed* targets, `v(∅)` is the context's **average-perturbation field**,
+  not "no perturbation": this is standard guidance, not causal isolation.
+* **Noise-scaled pseudobulk loss (NS-PB).** An auxiliary term aligns decoded group pseudobulks with observed ones, weighted by the inverse moderated variance.
+
+Two training phases: (1) VAE warm-up with KL annealing, (2) VAE frozen, encoder + vector field trained with an EMA; the EMA model is the one validated and evaluated.
+
+---
+
+## 3. Evaluation protocol
+
+**Out-of-distribution splits** (`PerturbSplitManager`). Held-out *genes* (not just held-out cells) are drawn first; combinations containing a held-out gene
+leave the training set. Test perturbations are then labelled `unseen_single`, or `combo_seen{0,1,2}` according to how many of the combination's genes have
+their singleton in training. HVGs, basal expression and the co-expression graph are computed from training cells only (a leak test in `dev_checks/` shows that
+scrambling every held-out *perturbed* cell changes none of them; it does not scramble held-out controls).
+
+**Reference models** (`baselines.py`), all fitted on training data only: `ControlMean` (no change), `TrainMean` (average training shift: the bar for unseen
+perturbations; **an addition to the original design**), `Additive` (sum of training singletons), `GraphRidge` (ridge regression from summed target-gene graph features;
+one member of the linear-baseline family, not the exact model of Ahlmann-Eltze et al.). The benchmark also reports `PerturbCFM[no flow]` (same decoder, flow switched off) and a
+split-half **noise ceiling**.
+
+**Metrics** (`metrics.py`), in log-normalised expression against same-split controls:
+
+| tier | metrics |
+|---|---|
+| 1. pseudobulk shift | noise-scaled RMSE and skill (`1 - MSE / MSE(no change)`), inverse-variance-weighted LFC Pearson r, top-DEG Pearson r |
+| 2. population (PIE-style) | DEG AUPRC and top-K Jaccard (Welch test + Benjamini-Hochberg), sign concordance, LFC Spearman, Perturbation Discrimination Score (PDS) |
+| 3. distributional | debiased Sinkhorn divergence in PCA space, gene-wise exact W1 / W2 (POT), Fano-factor error |
+
+Choices that keep comparisons honest: the perturbed target genes are **excluded** from gene-wise metrics by default; an oracle that knows the true expected
+shift scores a noise-scaled RMSE of about 1, not 0, so every number is shown next to the "no change" value; `PDS = 0.5` is the level of a predictor with no
+perturbation-specific information (averaged over a context); summaries and bootstrap intervals use **perturbations** as the unit; the test split is touched only
+by `evaluate.py`. The "PIE-style" metrics follow the project plan's description; this repository does not use or reproduce the Arc Institute's `cell-eval` package.
+
+---
+
+## 4. Installation
+
+Requires **Python 3.13** (`scanpy==1.13.0` needs ≥ 3.13 and `PyYAML==6.0.2` does not build on 3.14). Tested on Windows 11 with CPU PyTorch; Linux, macOS and
+CUDA are **untested**.
+
+```bash
+git clone <your-repository-url> PerturbCFM && cd PerturbCFM
+uv venv --python 3.13 .venv
+.venv\Scripts\activate                      # Linux / macOS: source .venv/bin/activate
+uv pip install -r requirements.txt          # pinned scientific stack (torch, PyG, POT, scanpy, ...)
+uv pip install -e . --no-deps               # the perturb_cfm package
+pytest tests                                # 49 tests, about 2 minutes on a CPU
+```
+
+* The default PyPI `torch` wheel is used (CPU on Windows). For a GPU, install the matching CUDA build of PyTorch first; this path is untested here.
+* A conda environment file (`environment.yml`, run `conda env create -f environment.yml` from the repository root) is provided but was **not** tested; the commands above were.
+
+---
+
+## 5. Running it
+
+Run everything from the repository root (paths in the configs are relative).
+
+### Smoke test (synthetic data, CPU, about a minute)
+
+```bash
+python train.py    --config configs/smoke.yaml
+python evaluate.py --run-dir runs/smoke
+```
+
+Measured on a 4-thread Windows CPU: training 48 s, evaluation 20 s. This checks the plumbing; the model is tiny and the data synthetic.
+The notebooks then read these outputs: `jupyter lab notebooks/` (see [layout](#10-repository-layout)).
+
+### Full-size configuration
+
+```bash
+python train.py    --config configs/config.yaml                  # add --resume auto to continue an interrupted run
+python evaluate.py --run-dir runs/perturbcfm_synthetic --split test
+```
+
+Overrides without editing YAML: `--set train.flow_steps=5000 --set model.vae.beta_kl=0.01` (repeatable). **Runtime:** measured on the same 4-thread CPU, the
+default model trains at about 25 steps/s (VAE) and **0.8 steps/s (flow)**, so the default 3,000 + 20,000 steps would take roughly 2 minutes plus **about 7 hours**
+(an extrapolation, not a measured full run) before validation overhead. In practice that is a GPU-class job, and the GPU path is untested here.
+
+`evaluate.py` rebuilds the model and data from the **checkpoint's own config**, refuses to run if the data differ from training (fingerprint over genes, contexts and
+split assignment; it does not cover the counts matrix), evaluates the EMA weights by default, and writes markdown / CSV / JSON next to the run. It prints, per subgroup
+(`unseen_single`, `combo_seen0/1/2`, `all`), mean ± SEM over perturbations for every predictor, plus paired differences with 95% bootstrap intervals.
+
+---
+
+## 6. Results so far and what they do and do not mean
+
+The only results are from the smoke run on **synthetic** data whose gene priors are *derived from the planted truth*, so strong baselines are expected there.
+Test split, 14 perturbations (4 `unseen_single`, 1 `combo_seen0`, 6 `combo_seen1`, 3 `combo_seen2`); mean ± SEM over perturbations:
+
+| predictor | NS-skill ↑ | LFC r (weighted) ↑ | PDS ↑ |
+|---|---|---|---|
+| ControlMean (no change) | 0.000 | 0.000 | 0.500 ± 0.066 |
+| TrainMean | −0.039 ± 0.022 | 0.122 ± 0.026 | 0.500 ± 0.067 |
+| Additive | −0.350 ± 0.089 | 0.128 ± 0.035 | 0.698 ± 0.064 |
+| GraphRidge | 0.013 ± 0.028 | 0.236 ± 0.038 | 0.659 ± 0.068 |
+| **PerturbCFM** (400 + 400 steps, tiny model) | −0.214 ± 0.025 | 0.023 ± 0.027 | 0.497 ± 0.071 |
+| split-half noise ceiling | n/a | 0.256 ± 0.025 | 0.725 ± 0.052 |
+
+* The smoke-trained model is **worse than the simple baselines**. GraphRidge sits near the noise ceiling because the synthetic priors are optimistic.
+* With 14 test perturbations (1 to 6 per subgroup) every interval is wide; absence of a difference is not evidence of equivalence.
+* The synthetic generator is negative-binomial by construction, and no GO/STRING prior here comes from real annotation.
+* Checkpoint selection on validation PDS is noisy at this scale (7 validation perturbations); `val/flow_loss` is the more stable signal (see `PROGRESS.md`).
+
+The step that matters next is running the baselines on a real dataset *before* trusting any model (snippet in the next section).
+
+---
+
+## 7. Using your own data
+
+Checklist (details in `configs/config.yaml`):
+
+1. An `.h5ad` with **raw integer UMI counts** in `layers["counts"]` (or `X`). Log-normalised matrices are refused on purpose, because the negative-binomial likelihood would train on them without error and be meaningless.
+2. Inspect `adata.obs` yourself for the perturbation column, the **control label** and the combination separator (default `+`), and for the column(s) that define a *context*; set `data.perturbation_key`, `control_labels`, `combo_separator`, `context_key`.
+3. Set `data.n_top_genes` (the default `null` keeps every gene and is meant for the small synthetic file) and the CRISPR `default_modality`.
+4. Prior sources are optional and user-supplied (GO annotations as TSV / GMT / GAF, STRING links + info; a path of `null` means the source is absent, and nothing is downloaded). Co-expression from training controls is on by default. A configured source that yields no edges raises an error instead of silently running without it.
+5. **Run the baselines first**, with no model:
+
+```python
+from perturb_cfm import PerturbSeqDataModule, PerturbationBenchmarkSuite, load_config
+
+cfg = load_config("configs/smoke.yaml")          # point this at your own config
+dm = PerturbSeqDataModule(cfg.data, seed=cfg.seed).setup()
+report = PerturbationBenchmarkSuite(dm).run(split="test")   # baselines + split-half noise ceiling, no model needed
+print(report.format(("ns_skill", "pearson_w", "pds")))
+```
+
+If TrainMean or GraphRidge already approach the noise ceiling on your OOD splits, there is little room for any model to show a benefit, and that is worth knowing before training.
+
+---
+
+## 8. Reproducibility and testing
+
+* Seeds are set from the config (`seed`, `deterministic`); the resolved config, split assignment, gene list, prior graph and data checksum are saved with every run (`runs/<name>/`).
+* Checkpoints are written atomically and contain weights, optimiser, EMA, scaler, early-stopping state and RNG state; resume (`--resume auto`) is statistically equivalent to an uninterrupted run, not bit-identical (batch order is not replayed).
+* `pytest tests` (49 tests): config validation, leak-free splits and prior graph, baselines, every metric against a known truth (including oracle / null sensitivity controls),
+  training (two phases, collapse guard, early stopping, resume, bf16), evaluation CLI.
+* `dev_checks/` keeps the exploratory scripts behind the design decisions (for example the β sweep showing latent collapse at `β = 1`).
+
+---
+
+## 9. Limitations and untested paths
+
+* **No real-data result.** All numbers above are synthetic plumbing checks.
+* **Untested:** fp16 and every CUDA path (bf16 autocast was tested on CPU only); Linux and macOS; `num_workers > 0` through the trainer; validation wall-time at full scale; the conda environment file.
+* **Dose** is not modelled (not identifiable here); **joint VAE fine-tuning** during the flow phase is not implemented (`freeze_vae_in_flow=false` raises).
+* The data fingerprint does not cover the counts matrix; validation is used both for the GraphRidge penalty and for checkpoint selection, so validation numbers are optimistic (test is used only by `evaluate.py`).
+* **Licence:** none has been chosen yet, so no rights are granted until one is added.
+
+---
+
+## 10. Repository layout
+
+```
+configs/config.yaml        full-size defaults (typed, strictly validated)      configs/smoke.yaml   CPU smoke test
+perturb_cfm/               utils.py  dataset.py  model.py  baselines.py  metrics.py
+train.py                   two-phase trainer + CLI          evaluate.py   checkpoint evaluation CLI
+notebooks/                 01_perturbseq_eda.ipynb          02_trajectory_viz.ipynb
+tests/                     pytest suite                     dev_checks/   exploratory / regression scripts
+PROJECT_PLAN.md            original specification           PROGRESS.md   decisions, findings, limits, next steps
+```
+
+**Notebooks** (committed without outputs; they contain no training code and fail with a clear message if a run is missing):
+
+* `01_perturbseq_eda.ipynb`: raw-count gate, UMI overdispersion and zero-inflation, cells per perturbation and the shift they can resolve, control-manifold QC including a train-vs-test control exchangeability check.
+* `02_trajectory_viz.ipynb`: integrated latent trajectories and learned velocities, genetic-interaction maps with a reproducibility check, and the PIE / Sinkhorn results read from `evaluate.py`'s output.
+
+---
+
+## 11. References
+
+Biological data and benchmarks
+
+* Norman, T. M. *et al.* Exploring genetic interaction manifolds constructed from rich single-cell phenotypes. *Science* 365(6455):786-793 (2019). doi:10.1126/science.aax4438
+* Replogle, J. M. *et al.* Mapping information-rich genotype-phenotype landscapes with genome-scale Perturb-seq. *Cell* 185(14):2559-2575 (2022). doi:10.1016/j.cell.2022.05.013
+* Ahlmann-Eltze, C., Huber, W. & Anders, S. Deep-learning-based gene perturbation effect prediction does not yet outperform simple linear baselines. *Nature Methods* 22:1657-1661 (2025). doi:10.1038/s41592-025-02772-6
+* Roohani, Y., Huang, K. & Leskovec, J. Predicting transcriptional outcomes of novel multigene perturbations with GEARS. *Nature Biotechnology* (2023). doi:10.1038/s41587-023-01905-6
+
+Methods
+
+* Lopez, R. *et al.* Deep generative modeling for single-cell transcriptomics. *Nature Methods* 15:1053-1058 (2018). doi:10.1038/s41592-018-0229-2
+* Lipman, Y. *et al.* Flow matching for generative modeling. *ICLR* (2023). arXiv:2210.02747
+* Tong, A. *et al.* Improving and generalizing flow-based generative models with minibatch optimal transport. *Transactions on Machine Learning Research* (2024). arXiv:2302.00482
+* Peebles, W. & Xie, S. Scalable diffusion models with transformers. *ICCV* (2023). arXiv:2212.09748 (adaLN-Zero conditioning)
+* Ho, J. & Salimans, T. Classifier-free diffusion guidance. arXiv:2207.12598 (short version at the NeurIPS 2021 Workshop on Deep Generative Models and Downstream Applications)
+* Brody, S., Alon, U. & Yahav, E. How attentive are graph attention networks? *ICLR* (2022). arXiv:2105.14491 (GATv2)
+* Feydy, J. *et al.* Interpolating between optimal transport and MMD using Sinkhorn divergences. *AISTATS*, PMLR 89:2681-2690 (2019). arXiv:1810.08278
+* Flamary, R. *et al.* POT: Python Optimal Transport. *Journal of Machine Learning Research* 22(78):1-8 (2021).
