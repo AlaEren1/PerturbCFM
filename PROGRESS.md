@@ -99,6 +99,6 @@ validation is used twice (GraphRidge alpha, checkpoint selection), so validation
 
 1. Real data: obtain a Perturb-seq `.h5ad` with raw UMI counts in `layers["counts"]`; inspect `obs`; edit the dataset block of
    `config.yaml`; first run `evaluate.py` on baselines only to see what the benchmark says before trusting the model.
-2. Choose a LICENCE (none is declared: an MIT line in pyproject.toml was removed because it had never been chosen), and add authors / affiliation / repository URL to the README.
+2. DONE: MIT licence chosen by the author (LICENSE, `license` in pyproject.toml), author / affiliation / repository URL added to the README; repository: https://github.com/AlaEren1/PerturbCFM (public).
 3. Port the model-side scratch checks (`dev_checks/check_model_units.py`) into `tests/` as pytest.
 4. Decide `EvalConfig` placement in the YAML schema.
