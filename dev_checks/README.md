@@ -5,8 +5,9 @@ These were written during development and are kept so the evidence behind the de
 
 * They locate the repository root from their own location (`Path(__file__).resolve().parents[1]`) and import siblings
   (`check_model_e2e` imports `check_model_units`), so run them from this folder or with it on `sys.path`.
-* Run them one at a time from the project root: several delete `<root>/data` when they finish, and `check_batch1.py`
-  writes its synthetic data to the relative path `data/synthetic/`.
+* Run them one at a time from the project root: `check_batch1.py` writes its synthetic data to the relative path `data/synthetic/`, and
+  several remove that folder when they finish. They remove ONLY `data/synthetic/` (an earlier version deleted all of `data/`, which wiped
+  a real dataset; a test now forbids that). Keep real data anywhere else under `data/`.
 
 | script | what it shows |
 |---|---|

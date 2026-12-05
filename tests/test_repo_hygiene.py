@@ -48,3 +48,10 @@ def test_gitignore_covers_generated_files():
     lines = {ln.strip() for ln in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()}
     for needed in ("*.egg-info/", ".pytest_cache/", "__pycache__/", ".ipynb_checkpoints/", "runs/", "data/", ".env"):
         assert needed in lines, needed
+
+
+def test_dev_checks_never_delete_the_whole_data_directory():
+    """Regression: running the dev checks once wiped a real dataset because they did rmtree(ROOT / "data")."""
+    pattern = re.compile(r'rmtree\(\s*ROOT\s*/\s*"data"\s*[,)]')
+    offenders = [p.name for p in (ROOT / "dev_checks").glob("*.py") if pattern.search(p.read_text(encoding="utf-8"))]
+    assert not offenders, f"these scripts delete the whole data/ folder: {offenders}"

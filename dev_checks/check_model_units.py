@@ -226,7 +226,7 @@ def main() -> None:
         print("PASS  CFG: w=1 -> conditional field, w=0 -> null field, general w -> v_null + w (v_cond - v_null)")
     finally:
         shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(ROOT / "data", ignore_errors=True)
+        shutil.rmtree(ROOT / "data" / "synthetic", ignore_errors=True)
 
 
 if __name__ == "__main__":

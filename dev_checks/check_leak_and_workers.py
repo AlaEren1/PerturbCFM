@@ -106,7 +106,7 @@ def main() -> None:
         print("PASS  planted effect direction is recoverable from the counts")
     finally:
         shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(ROOT / "data", ignore_errors=True)
+        shutil.rmtree(ROOT / "data" / "synthetic", ignore_errors=True)
 
 
 if __name__ == "__main__":

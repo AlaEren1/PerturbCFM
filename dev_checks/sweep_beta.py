@@ -74,7 +74,7 @@ def main():
             run(dm, mcfg, beta, vae_steps=800, flow_steps=500)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(ROOT / "data", ignore_errors=True)
+        shutil.rmtree(ROOT / "data" / "synthetic", ignore_errors=True)
 
 
 if __name__ == "__main__":

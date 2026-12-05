@@ -287,5 +287,5 @@ with tempfile.TemporaryDirectory() as td:
     assert D.SplitResult.from_json(Path(td) / "splits.json").assignment == sr.assignment
 ok("metadata + graph + splits persist and reload")
 
-shutil.rmtree(ROOT / "data")
+shutil.rmtree(ROOT / "data" / "synthetic")
 print("\nALL CHECKS PASSED")

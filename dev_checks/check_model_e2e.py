@@ -158,7 +158,7 @@ def main() -> None:
         print(f"PASS  state_dict round-trip via CheckpointManager (weights_only) reproduces predictions; graph buffers are not stored ({len(keys)} tensors)")
     finally:
         shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(ROOT / "data", ignore_errors=True)
+        shutil.rmtree(ROOT / "data" / "synthetic", ignore_errors=True)
 
 
 if __name__ == "__main__":
