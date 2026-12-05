@@ -97,6 +97,26 @@ class EvalConfig:
             raise ValueError("invalid EvalConfig")
 
 
+def tier1_reliability_note(train: Sequence[ConditionSummary], tau0_sq: Optional[float], low_mean: float = 0.01, max_low_fraction: float = 0.5, min_tau0_sq: float = 1e-6) -> Optional[str]:
+    """A warning when the variance-weighted Tier-1 metrics cannot be trusted, else ``None``.
+
+    On a sparse gene panel (most genes barely expressed) the per-gene standard errors, and therefore the variance floor
+    ``tau0^2``, collapse towards zero, so a handful of nearly-unexpressed genes receive enormous z-scores / weights. Seen on
+    Norman et al. (2000 'HVGs', 72% of them with control mean log-norm expression < 0.01): ``tau0^2 = 1e-7`` and NS-skill of -1600.
+    ``pearson_all``, ``lfc_spearman``, ``deg_auprc`` and ``pds`` do not use sigma_hat and stay meaningful.
+    """
+    if not train:
+        return None
+    low = float(np.mean(train[0].ctrl_mean < low_mean))
+    if low > max_low_fraction or (tau0_sq is not None and tau0_sq < min_tau0_sq):
+        return (
+            f"{low:.0%} of the genes have control mean log-norm expression < {low_mean} and tau0^2 = {tau0_sq:.2g}: the variance-weighted metrics "
+            "(ns_rmse, ns_skill, pearson_w, pearson_top*) are dominated by near-unexpressed genes and are NOT reliable on this panel. "
+            "Rely on pearson_all, lfc_spearman, deg_auprc and pds, or restrict the panel to expressed genes / raise EvalConfig.variance_floor."
+        )
+    return None
+
+
 _MIN_METRICS = ("ns_rmse", "sinkhorn", "w1_top", "w2_top", "fano_err")
 
 
@@ -495,6 +515,9 @@ class PerturbationEvaluator:
             raise ValueError(f"split '{split}' has no usable conditions")
         c = self.cfg
         self.noise = PseudobulkNoiseScaler(c.variance_floor, c.floor_quantile).fit(self.train_summaries)
+        self.tier1_warning = tier1_reliability_note(self.train_summaries, self.noise.tau0_sq)
+        if self.tier1_warning:
+            logger.warning("TIER-1 RELIABILITY: %s", self.tier1_warning)
         self.pie = PIEEvaluator(c.fdr, c.top_k, c.seed)
         self.ot = OptimalTransportMetrics(c.n_pca, c.sinkhorn_reg, c.max_cells, c.top_w_genes, c.fano_min_mean, c.seed)
         if c.tier3:
@@ -567,6 +590,7 @@ class PerturbationEvaluator:
         df["pds"], df["pds_with_targets"] = pds, pds_all
         meta = {
             "tau0_sq": self.noise.tau0_sq,
+            "tier1_warning": self.tier1_warning,
             "exclude_targets": self.cfg.exclude_targets,
             "n_conditions": len(rows),
             "n_train_conditions": len(self.train_summaries),
@@ -737,6 +761,9 @@ class BenchmarkReport:
         lines = []
         if self.synthetic:
             lines.append("*** SYNTHETIC DATA: smoke test only, these numbers say nothing about biology. ***")
+        warning = next((r.meta["tier1_warning"] for r in self.results.values() if r.meta.get("tier1_warning")), None)
+        if warning:
+            lines.append(f"*** TIER-1 WARNING: {warning} ***")
         for m in metrics:
             if any(m in r.per_condition.columns for r in self.results.values()):
                 lines.append(f"\n[{m}] ({'lower' if metric_direction(m) == 'min' else 'higher'} is better), split={self.split}")

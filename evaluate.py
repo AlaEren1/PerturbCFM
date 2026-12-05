@@ -152,6 +152,8 @@ def header_lines(info: Dict[str, Any]) -> List[str]:
     lines = []
     if info["synthetic"]:
         lines.append("SYNTHETIC DATA: smoke test only. These numbers say nothing about biology (the priors are derived from the planted truth).")
+    if info.get("tier1_warning"):
+        lines.append(f"WARNING (Tier 1): {info['tier1_warning']}")
     if info["split"] == "val":
         lines.append("WARNING: validation split. It was used for checkpoint selection and the GraphRidge penalty, so these numbers are optimistic.")
     lines += [
@@ -283,6 +285,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "weights": run.weights_used,
         "exclude_targets": eval_cfg.exclude_targets,
         "tau0_sq": float(model_res.meta["tau0_sq"]),
+        "tier1_warning": model_res.meta.get("tier1_warning"),
         "guidance": args.guidance_weight if args.guidance_weight is not None else cfg.model.cfg.guidance_weight,
         "solver": cfg.model.ode.solver,
         "n_count_samples": args.n_count_samples,

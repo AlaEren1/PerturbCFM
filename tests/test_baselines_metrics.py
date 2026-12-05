@@ -429,3 +429,19 @@ def test_suite_report_api(datamodule, tmp_path):
     report.save(tmp_path)
     assert any(tmp_path.glob("*_per_condition.csv")) and any(tmp_path.glob("*_summary.json"))
     assert X.metric_direction("ns_rmse_ctrl") == "min" and X.metric_direction("pds") == "max"
+
+
+def test_tier1_reliability_note_flags_sparse_panels_only():
+    rng = np.random.default_rng(0)
+    dense, _ = make_condition(rng, g=300)  # control means 0.2 - 2.0: a healthy panel
+    assert X.tier1_reliability_note([dense], tau0_sq=0.01) is None
+    sparse = dataclasses.replace(dense, ctrl_mean=np.where(np.arange(300) < 250, 1e-4, 1.0))  # 83% barely expressed
+    note = X.tier1_reliability_note([sparse], tau0_sq=0.01)
+    assert note is not None and "NOT reliable" in note and "83%" in note
+    assert X.tier1_reliability_note([dense], tau0_sq=1e-8) is not None  # a collapsed variance floor alone is also a red flag
+    assert X.tier1_reliability_note([], tau0_sq=None) is None
+
+
+def test_evaluator_exposes_tier1_warning_in_meta(evaluator, control_result):
+    assert "tier1_warning" in control_result.meta
+    assert control_result.meta["tier1_warning"] is None  # the synthetic panel is dense
