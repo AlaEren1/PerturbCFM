@@ -1,0 +1,53 @@
+# =============================================================================
+# CPU smoke-test configuration: SYNTHETIC data, tiny model, ~1-2 minutes on a laptop CPU.
+# It checks that the whole pipeline runs end to end. The numbers it produces are NOT biology
+# (the synthetic priors are derived from the planted truth) and the model is far too small / short to learn much.
+# Keys not listed here fall back to the dataclass defaults in perturb_cfm/utils.py.
+# Run from the project root:  python train.py --config configs/smoke.yaml
+# =============================================================================
+name: smoke
+seed: 5
+output_dir: runs
+device: cpu
+
+data:
+  h5ad_path: data/smoke/smoke_synthetic.h5ad   # generated on first run (file name must contain "synthetic")
+  n_top_genes: 120
+  synthetic:
+    n_genes: 300
+    n_single_perts: 24
+    n_combo_perts: 24
+    n_control_cells_per_context: 600
+    cells_per_pert_min: 40
+    cells_per_pert_max: 70
+  graph:
+    go_annotations_path: data/smoke/go_annotations.tsv
+    string_links_path: data/smoke/string_links.txt
+    string_info_path: data/smoke/string_info.tsv
+  loader:
+    perts_per_batch: 8
+    cells_per_pert: 16
+
+model:
+  vae:
+    latent_dim: 16
+    hidden_dims: [128, 64]
+  perturb_encoder:
+    hidden_dim: 32
+    learnable_node_dim: 8
+  vector_field:
+    hidden_dim: 64
+    depth: 3
+    time_embed_dim: 32
+
+train:
+  vae_steps: 400
+  kl_warmup_steps: 100
+  flow_steps: 400
+  flow_lr: 1.0e-3
+  warmup_steps: 40
+  eval_every: 100
+  log_every: 100
+  checkpoint_every: 200
+  n_val_batches: 4
+  val_max_cells: 100
