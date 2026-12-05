@@ -5,7 +5,7 @@ was decided and why, what is verified and what is not**. If you lose the chat, t
 
 ## Status
 
-STEP 3 (core code) is complete except the two notebooks of plan item 3e. STEP 4 (README) is not started.
+STEP 3 (core code) and STEP 4 (notebooks, README, git) are complete. What is missing is **real-data work** (see Next steps).
 
 | file | state |
 |---|---|
@@ -15,9 +15,10 @@ STEP 3 (core code) is complete except the two notebooks of plan item 3e. STEP 4 
 | `perturb_cfm/baselines.py` | ControlMean, **TrainMean (added)**, Additive, GraphRidge |
 | `perturb_cfm/metrics.py` | NS-RMSE, PIE metrics, Sinkhorn divergence / W1 / Fano, evaluator, benchmark suite, model adapter |
 | `train.py`, `evaluate.py` | two-phase trainer + CLI; checkpoint evaluation CLI with `rich` tables |
-| `tests/` | 44 pytest tests (data, baselines, metrics, training, evaluation) |
+| `tests/` | 49 pytest tests (data, baselines, metrics, training, evaluation, repo hygiene); verified in a fresh venv built from the README commands |
 | `dev_checks/` | exploratory/regression scripts and the evidence for design decisions (not pytest) |
-| not done | `notebooks/` (EDA, trajectory viz), `README.md` (STEP 4) |
+| `notebooks/` | `01_perturbseq_eda`, `02_trajectory_viz`: committed WITHOUT outputs, executed end to end in a copy (0 errors); no training code (tested) |
+| `README.md`, `configs/smoke.yaml` | PI-facing README (all commands run, numbers measured, references verified by search); 1-minute CPU smoke config |
 
 ## Environment (the only one that satisfies every pin)
 
@@ -31,7 +32,8 @@ STEP 3 (core code) is complete except the two notebooks of plan item 3e. STEP 4 
   is ASCII-safe; files keep Unicode.
 
 ```
-pytest tests                                   # 44 tests, ~2 min, CPU
+pytest tests                                   # 49 tests, ~2 min, CPU
+python train.py --config configs/smoke.yaml && python evaluate.py --run-dir runs/smoke   # ~1 min total, synthetic
 python train.py --config configs/config.yaml --set train.flow_steps=5000     # --resume auto to continue
 python evaluate.py --run-dir runs/perturbcfm_synthetic [--which latest] [--split test]
 ```
@@ -59,6 +61,18 @@ python evaluate.py --run-dir runs/perturbcfm_synthetic [--which latest] [--split
   (default `val/pds`, noisy with few validation perturbations; `val/flow_loss` + mode `min` is the stable alternative).
   `freeze_vae_in_flow=false` is not implemented (raises).
 
+## Measured runtimes (4-thread Windows CPU)
+
+Smoke config: train 48 s, evaluate 20 s. Default config: VAE ~25 it/s, flow **~0.8 it/s** (about 1.1 s/step: ~18M-parameter vector field x 1,024 cells/step), so the
+default 3,000 + 20,000 steps is roughly 2 min + ~7 h on this CPU (extrapolation); evaluating a default-size run took 85 s. GPU path untested.
+
+## Notebook findings worth remembering
+
+* GI maps: on the smoke data NO observed interaction profile is reproducible (split-half reliability ~ -0.1; 1 of 42 combinations > 0.3) and the observed GI size recovers
+  the planted one only weakly (Spearman ~0.1). A first version ranked a "noise-corrected" magnitude and produced a spurious rho = -0.75 against the model (the corrected value is
+  anticorrelated with the noise floor); it was replaced by a profile-based, reliability-checked analysis. Interaction maps need far more cells per condition.
+* Tier 3 for a generator vs baselines that reuse real control cells is biased against the generator: read it next to `PerturbCFM[no flow]`.
+
 ## Findings so far (all on SYNTHETIC data with priors derived from the planted truth: plumbing, not biology)
 
 * Tiny model (500 + 800 steps) loses to TrainMean and GraphRidge; GraphRidge sits near the split-half reliability limit
@@ -85,6 +99,6 @@ validation is used twice (GraphRidge alpha, checkpoint selection), so validation
 
 1. Real data: obtain a Perturb-seq `.h5ad` with raw UMI counts in `layers["counts"]`; inspect `obs`; edit the dataset block of
    `config.yaml`; first run `evaluate.py` on baselines only to see what the benchmark says before trusting the model.
-2. Notebooks (`01_perturbseq_eda`, `02_trajectory_viz`), README (STEP 4, careful wording: no "causal", no "dose-response").
+2. Choose a LICENCE (none is declared: an MIT line in pyproject.toml was removed because it had never been chosen), and add authors / affiliation / repository URL to the README.
 3. Port the model-side scratch checks (`dev_checks/check_model_units.py`) into `tests/` as pytest.
 4. Decide `EvalConfig` placement in the YAML schema.
