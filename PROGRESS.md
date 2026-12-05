@@ -95,6 +95,32 @@ equivalent, not bit-identical (batch order is not replayed); the data fingerprin
 assignment, **not the counts matrix**; trainer test-isolation is by construction (a source-text test), not a leak experiment;
 validation is used twice (GraphRidge alpha, checkpoint selection), so validation numbers are optimistic.
 
+## Real data: Norman et al. 2019 (scPerturb), first baselines run, 2026-12-06
+
+* **Source.** Zenodo record 7041849 (scPerturb, CC-BY-4.0). The file `NormanWeissman2019_raw.h5ad` that was asked for does NOT exist there; the Norman file is
+  `NormanWeissman2019_filtered.h5ad` (698.7 MB, md5 c870e6967d91c017d9da827bab183cd6, verified). Its `.X` holds RAW integer UMI counts (checked), 111,445 cells x 33,694 genes.
+  Mapping read off the data: `obs["perturbation"]`, control = `control`, separator `_` (105 singles + 131 doubles + control = 237 labels), single context (K562), CRISPRa.
+  Config: `configs/norman.yaml` (new file; `config.yaml` stays the synthetic default). Data are NOT in git (`data/` is ignored); recreate with the fetch script
+  (a scratch script, not in the repo: download -> verify md5 -> inspect -> build with counts in `layers["counts"]`).
+* **Memory.** The 2.9 GB sparse matrix needed ~10 GB at peak in the old setup (full normalised copies in HVG selection, two temporaries in the raw-count gate) on a 7.8 GB machine.
+  HVG statistics and the gate now run in chunks (tested identical); setup takes ~30 s.
+* **Split (seed 42).** train 128 perturbations, val 41, test 67 (16 unseen_single, 5 combo_seen0, 22 combo_seen1, 24 combo_seen2). 3 target genes (C19orf26, C3orf72, KIAA1804) are
+  renamed aliases absent from the gene list (unmeasured targets); all three landed in the test singles.
+* **Prior graph is nearly empty.** No GO/STRING files configured; co-expression among K562 controls gives 46% isolated nodes and only 40% of target genes with an edge.
+  GraphRidge therefore carries no graph information (it does not beat TrainMean).
+* **The 2000 'HVGs' are mostly unexpressed genes** (72% have control mean log-norm < 0.01). The Seurat-style ranking has no minimum-expression filter, so rare genes with spurious
+  dispersion fill the panel. This is a pipeline weakness, not yet fixed (candidate: `hvg_min_mean`).
+* **Tier-1 variance-weighted metrics are invalid on this panel**: the data-driven floor collapsed to tau0^2 = 1e-7 (NS-skill down to -1600; noise-ceiling `pearson_w` 0.28 -> 0.90 as the
+  floor goes 1e-7 -> 0.1). A guard now warns (log, result meta, report, evaluate.py). Use sigma-independent metrics here.
+* **Baseline results that DO hold (test, 67 perturbations, mean over perturbations; split-half ceiling in brackets):**
+  Pearson of the shift: TrainMean 0.495, GraphRidge 0.478, GraphRidge+PCA10 0.550, Additive 0.537 [0.903]; Spearman 0.230 / 0.213 / 0.261 / 0.271 [0.563]; PDS 0.50 / 0.54 / 0.71 / 0.83 [0.99].
+  `combo_seen2`: Additive reaches 0.89 of a 0.93 ceiling (almost no headroom on total shift). `unseen_single`: best baseline 0.43 vs ceiling 0.86, and PDS of every baseline stays near the
+  null (~0.72): this is where a model could show value. A total-shift correlation does not test epistasis; a "gain over additive" metric is still missing.
+* **Not done:** Tier 3 on real data (Sinkhorn on 67 conditions x 6 predictors did not finish in 13 minutes; the evaluator has no progress counter), any model training on Norman, GO/STRING priors.
+* **Incident.** The dev-check scripts used `rmtree(ROOT / "data")` and wiped the downloaded data when run for regression; data were restored (md5 re-verified, results reproduced exactly)
+  and the scripts now delete only `data/synthetic` (test-enforced).
+* **Unpushed:** 5 local commits on top of the public `main` (memory-bounded setup, Tier-1 guard, norman.yaml, dev_checks fix, this note) have NOT been pushed.
+
 ## Next steps (not started)
 
 1. Real data: obtain a Perturb-seq `.h5ad` with raw UMI counts in `layers["counts"]`; inspect `obs`; edit the dataset block of
