@@ -1,0 +1,48 @@
+# =============================================================================
+# Norman et al. 2019 (K562, CRISPRa Perturb-seq, single and double perturbations), scPerturb release.
+#
+# Source : scPerturb collection, Zenodo record 7041849 (doi:10.5281/zenodo.7041849, license CC-BY-4.0),
+#          file NormanWeissman2019_filtered.h5ad (md5 c870e6967d91c017d9da827bab183cd6).
+#          Cite Norman et al., Science 365(6455):786-793 (2019) and the scPerturb collection.
+# Prepared by fetch_norman.py: raw UMI counts moved from .X to layers["counts"]; nothing else was changed.
+# NOT in git: data/ is ignored. Re-create the .h5ad with the same script.
+#
+# Every mapping below was read off the data (not assumed):
+#   obs["perturbation"]   237 labels = 1 control + 105 singles + 131 doubles ("A_B"); "_" is the only non-alphanumeric character
+#   control label         "control" (11,855 cells, 10.6%)
+#   counts                float32 but every non-zero value is an integer (checked on a seeded sample and by the pipeline's gate on all values)
+#   one cell line         K562 -> a single context
+#   gemgroup (8 batches)  is a technical batch, deliberately NOT used as a context (it is not an experimental condition)
+#
+# Known limits of this setup (read before trusting a number):
+#   * 3 of the 105 target genes (C19orf26, C3orf72, KIAA1804) are not in the gene list under those symbols (renamed aliases); the pipeline
+#     treats them as unmeasured targets (graph-only nodes).
+#   * No GO / STRING files are configured (none were downloaded), so the prior graph is train-control co-expression only. Unseen-gene
+#     generalisation through prior knowledge is therefore NOT being tested yet.
+#   * n_top_genes = 2000 keeps memory low on a 7.8 GB machine; GEARS-style benchmarks often use 5000. Compare numbers only across equal settings.
+# Run from the project root.
+# =============================================================================
+name: norman2019
+seed: 42
+output_dir: runs
+
+data:
+  h5ad_path: data/norman2019/norman2019_counts.h5ad
+  counts_layer: counts
+  perturbation_key: perturbation
+  control_labels: [control]
+  combo_separator: "_"
+  context_key: [cell_line]       # constant "K562" -> one context
+  modality_key: null
+  default_modality: CRISPRa      # Norman et al. used CRISPR activation
+  gene_name_key: null            # var_names are gene symbols (Ensembl ids sit in var["ensemble_id"])
+  uppercase_genes: true
+  min_cells_per_perturbation: 20 # the smallest perturbation here has 54 cells
+  min_train_controls_per_context: 100
+  target_sum: 10000.0
+  n_top_genes: 2000
+  hvg_cells: train
+  loader:
+    perts_per_batch: 16
+    cells_per_pert: 64
+  # split / graph: dataclass defaults (15% of singleton genes held out for test, 10% for validation; co-expression prior only)
