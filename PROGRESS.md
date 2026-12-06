@@ -1,6 +1,6 @@
 # PerturbCFM: progress and hand-off notes
 
-Last updated: 2026-12-06. Read `PROJECT_PLAN.md` for the design; this file records **what exists, how to run it, what
+Last updated: 2026-12-06 (session end; see 'Where we stopped' at the bottom). Read `PROJECT_PLAN.md` for the design; this file records **what exists, how to run it, what
 was decided and why, what is verified and what is not**. If you lose the chat, this is the file to start from.
 
 ## Status
@@ -182,4 +182,33 @@ are flow steps (checkpoint file names add the 3,000 VAE steps). One split, one t
 2b. Overfitting: val flow loss is lowest at flow step 1,500 and rises afterwards (0.796 -> 0.929): try a smaller field / more dropout / lower flow_lr, and check whether `monitor: val/flow_loss` is the right selector (val PDS peaked at step 1,000).
 3. Port the model-side scratch checks (`dev_checks/check_model_units.py`) into `tests/` as pytest.
 4. Decide `EvalConfig` placement in the YAML schema.
+5. The improvement plan below ('Where we stopped').
 
+## Where we stopped (2026-12-06, end of session) and the plan to close the gap
+
+**State.** Everything is pushed (HEAD at the time of writing: see `git log`). The full-size model is trained once, evaluated on the seed-42 test split, documented (README section 6, `PerturbCFM_White_Paper.md`,
+`results/norman2019_fullsize/`) and its checkpoint is a GitHub Release (`v0.1.0-norman2019`, SHA-256 e8411678...b38657). The release asset was re-downloaded and re-evaluated on a CPU (different machine, data
+fingerprint check passed): group means within 0.008 of the Colab GPU run, per-condition correlation above 0.998 (PDS 0.8200 vs 0.8184, weighted LFC r 0.6122 vs 0.6121, DEG AUPRC 0.5884 vs 0.5867, Sinkhorn skill
+0.1690 vs 0.1707, W1 top 0.3020 vs 0.3021, gain_add -0.3985 vs -0.4024). The Colab runtime was closed afterwards; nothing in it is needed (data and priors re-download with `scripts/fetch_norman.py` /
+`scripts/fetch_priors.py`; the intermediate phase-1 checkpoints and the `norman2019_pilot_gpu` logs were not kept, they are cheap to recreate: ~22 min on a T4).
+
+**Honest verdict to keep in mind.** Mixed: a tie with Additive overall (PDS 0.818 vs 0.817), better than GraphRidge on LFC r / W1, WORSE than Additive on seen combinations, BELOW TrainMean on unseen-gene DEG
+AUPRC. One split, one run, one seed. The numbers first quoted from the Colab session ("crushed the baselines", 0.825, 0.232, 0.662, 0.251) were wrong or mislabeled; see the corrections above.
+
+**Diagnosis (hypotheses, not yet tested).**
+1. Seen combinations: Additive is already near the noise ceiling there (PDS 0.978), so any model that re-generates the population adds sampling + latent-decoding error on top. The model has to predict only the DEVIATION from the sum of singles.
+2. Overfitting: 18.3 M vector-field parameters against ~130 training perturbations; val flow loss is best at flow step 1,500 and rises afterwards. The validation set has only 41 perturbations (8 of them `combo_seen2`), so the selection metric is noisy.
+3. Unseen genes: GO / STRING / co-expression priors carry little signal for a never-seen gene; only 16 test perturbations, so differences of a few hundredths are noise (baselines moved by that much across 5 random splits).
+
+**Proposed plan, in order (proposed by Claude, NOT yet agreed or started; the user will decide the priority).**
+(a) Additive-residual parametrisation + a smaller / more regularised field (dropout, weight decay, lower flow_lr, stronger EMA); one small experiment on a Colab T4 (~22 min). This targets the `gain_add` bar directly and cannot do much worse than Additive by construction.
+(b) If (a) helps: the five-split protocol (one model per split, seeds 42-46), reported with paired bootstrap CIs.
+(c) Ablations that answer the scientific question: encoder without the graph (learned embeddings only), without the Hill interaction term, with the additive residual. If the graph encoder adds nothing, that is a finding.
+(d) Only if unseen genes stay the blocker: a better gene representation (e.g. pretraining on a larger K562 Perturb-seq screen such as Replogle's, then fine-tuning on Norman). Large project, not first.
+(e) Engineering: optional 'Run on Colab' section in the README, CI, port `dev_checks/check_model_units.py` to pytest.
+
+**Rules to keep.** Fix the success bar BEFORE looking at test numbers (`gain_add` median > 0 and a majority of `combo_seen2` combinations beating Additive; on `unseen_single`, beat TrainMean / GraphRidge on the shift
+correlation and AUPRC). Do not tune on the test split: choose hyper-parameters and the checkpoint on validation only (and treat the 41-perturbation validation set as noisy). Read result files before writing numbers into public docs. No "causal" / "dose-response" claims.
+
+**To resume.** Read this file, then `README.md` section 6. Local env: `C:\pcfm_313`. For a GPU run: Colab Pro T4, clone the repo, install `requirements.txt`, run `scripts/fetch_norman.py` and `scripts/fetch_priors.py`,
+then `python train.py --config configs/norman.yaml` (fp32 is the default `amp: none`; the run dir is `runs/<name>` from the config; no `python -I` for `train.py` / `evaluate.py`); evaluation: `python evaluate.py --run-dir <run> --split test`. Backups: `C:\PerturbCFM_backup\` (see its RESTORE.md).
