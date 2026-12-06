@@ -315,7 +315,7 @@ What the numbers do and do not support (paired differences, 95% bootstrap interv
 
 The step that matters next: one training run per split (five splits, as for the baselines), the median/fraction `gain_add` bar for the seen combinations, and an honest look at why validation flow loss rises after step 1,500 (more regularisation or a smaller field, not more steps).
 
-**Checkpoint.** `best.pt` (310 MB) is too large for git (`*.pt` is git-ignored). It is intended to be published as a GitHub Release asset and is not in the repository tree; the checkpoint is bound to the split and data by the data fingerprint (`2271e97ab3bf394e`), so use `--run-dir` with the matching `config.yaml` (stored in `results/norman2019_fullsize/`).
+**Checkpoint.** `best.pt` (310 MB, SHA-256 `e8411678b2d533add9cc2c50caebe88ff085250a55c5a39889421c8ec3b38657`) is too large for git (`*.pt` is git-ignored) and is published as a [GitHub Release asset](https://github.com/AlaEren1/PerturbCFM/releases/tag/v0.1.0-norman2019). Put it in `runs/norman2019/checkpoints/` with `results/norman2019_fullsize/config.yaml` copied to `runs/norman2019/config.yaml`, build the data as in section 5, then `python evaluate.py --run-dir runs/norman2019 --split test`. The checkpoint is bound to the split and data by the data fingerprint (`2271e97ab3bf394e`): `evaluate.py` refuses a mismatch.
 
 ---
 

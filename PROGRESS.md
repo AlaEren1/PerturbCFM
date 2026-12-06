@@ -164,7 +164,7 @@ on `unseen_single` and below Additive on `combo_seen2` (gain_add -1.32), as expe
 `configs/norman.yaml` at default size (latent 64, 2,057 genes, params VAE 2.44 M / encoder 0.47 M / vector field 18.3 M), 3,000 VAE steps (64/64 active latent units) + flow, ~22 min incl. validation. `best.pt` = lowest `val/flow_loss`
 (flow step 1,500, val flow loss 0.796); early stop at flow step 6,000 (10 evals without improvement in `val/pds` / `val/sinkhorn_skill`); val flow loss then rises to 0.929 (overfits). Evaluated on the seed-42 test split
 (67 perts; same split as the baselines), EMA, dopri5, Tier 3 at 200 cells. Records: `results/norman2019_fullsize/` (report.md, per-condition CSVs, config, train.log, metrics.jsonl, splits). `best.pt` (310 MB) is NOT in git (`*.pt`);
-it goes to a GitHub Release by hand; data fingerprint `2271e97ab3bf394e`.
+published as a GitHub Release asset (tag `v0.1.0-norman2019`, SHA-256 e8411678...b38657); data fingerprint `2271e97ab3bf394e`.
 
 Test results (mean +/- SEM): all-67 PDS 0.818 vs Additive 0.817 (+0.002 [-0.055, +0.060]) and GraphRidge 0.717 (+0.101 [+0.047, +0.157]); weighted LFC r 0.612 vs 0.508 / 0.567; W1 top 0.302 vs 0.393 / 0.401; AUPRC 0.587 vs GraphRidge 0.590 (tie).
 `unseen_single` (16): LFC r (w) 0.461 vs TrainMean 0.440 / GraphRidge 0.421 (not distinguishable), top-20 LFC r 0.662 vs 0.510 / 0.546 (CI above 0, top-gene metric), DEG AUPRC 0.442 BELOW TrainMean 0.475 (-0.033 [-0.064, 0.000]),
