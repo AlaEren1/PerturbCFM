@@ -1,0 +1,77 @@
+# =============================================================================
+# PILOT configuration: REAL Norman 2019 counts, reduced model, a few minutes on a laptop CPU.
+#
+# Purpose: a plumbing and health check BEFORE the cloud-GPU run, on the real data and the real split:
+#   * the pipeline runs end to end on real raw counts (gate, HVG panel, GO/STRING graph, loaders, both phases, evaluation);
+#   * the VAE latent does not collapse (the trainer logs "latent report: k/D active dims" and stops on 0 active dims);
+#   * the losses go down and the flow does something measurable.
+# It is NOT a result: the model is far too small and the flow far too short to compete with the baselines. Do not quote
+# any number from this run as evidence for or against PerturbCFM.
+#
+# The `data:` block is a verbatim copy of configs/norman.yaml (same file, same HVG panel, same split seed 42), so the
+# pilot is scored on exactly the perturbations the baselines were scored on. Keep the two blocks identical.
+# Data/priors: python -I scripts/fetch_norman.py download|inspect|build ; python -I scripts/fetch_priors.py --dest data/priors
+#
+# Run from the project root:
+#   python train.py --config configs/pilot.yaml
+#   python evaluate.py --run-dir runs/norman2019_pilot --no-tier3        # Tier 1-2 only; drop --no-tier3 for the full table
+# Cloud GPU: the same file runs unchanged (device: auto); use configs/norman.yaml + the default model size for the real run.
+# =============================================================================
+name: norman2019_pilot
+seed: 42
+output_dir: runs
+device: auto
+
+data:
+  h5ad_path: data/norman2019/norman2019_counts.h5ad
+  counts_layer: counts
+  perturbation_key: perturbation
+  control_labels: [control]
+  combo_separator: "_"
+  context_key: [cell_line]
+  modality_key: null
+  default_modality: CRISPRa
+  gene_name_key: null
+  uppercase_genes: true
+  min_cells_per_perturbation: 20
+  min_train_controls_per_context: 100
+  target_sum: 10000.0
+  n_top_genes: 2000
+  hvg_cells: train
+  hvg_min_mean: 0.05
+  loader:
+    perts_per_batch: 16
+    cells_per_pert: 64
+  graph:
+    go_annotations_path: data/priors/goa_human.gaf.gz
+    string_links_path: data/priors/string_v12_human_hc700_symbols.txt
+    string_info_path: null
+    string_min_score: 700
+
+model:
+  vae:
+    latent_dim: 32
+    hidden_dims: [256, 128]
+  perturb_encoder:
+    hidden_dim: 64
+    learnable_node_dim: 16
+  vector_field:
+    hidden_dim: 128
+    depth: 3
+    time_embed_dim: 64
+  ode:
+    solver: midpoint        # fixed-step: an adaptive solver on a barely trained field can take a very large number of steps
+    n_steps: 10
+
+train:
+  vae_steps: 600            # well past kl_warmup_steps, so the active-dims check after warm-up means something
+  kl_warmup_steps: 200
+  flow_steps: 300
+  flow_lr: 5.0e-4
+  warmup_steps: 30
+  ema_decay: 0.99           # the default 0.999 averages over ~1000 steps: with 300 steps the EMA would still be mostly the initial weights
+  log_every: 50
+  eval_every: 100
+  checkpoint_every: 150
+  n_val_batches: 4
+  val_max_cells: 100

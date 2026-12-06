@@ -25,6 +25,15 @@ def test_smoke_config_is_valid_and_small():
     assert cfg.train.vae_steps + cfg.train.flow_steps <= 1000 and cfg.model.vae.latent_dim <= 32
 
 
+def test_pilot_config_is_valid_small_and_scored_on_the_norman_split():
+    pilot, norman = U.load_config(ROOT / "configs" / "pilot.yaml"), U.load_config(ROOT / "configs" / "norman.yaml")
+    assert pilot.data == norman.data and pilot.seed == norman.seed  # same file, panel and split as the baselines (keep the blocks identical)
+    default = U.load_config(ROOT / "configs" / "config.yaml")
+    assert pilot.train.vae_steps > pilot.train.kl_warmup_steps  # the collapse check after warm-up must mean something
+    assert pilot.train.vae_steps + pilot.train.flow_steps <= 2000 and pilot.model.vector_field.hidden_dim < default.model.vector_field.hidden_dim
+    assert pilot.model.ode.solver in ("euler", "midpoint", "rk4")  # fixed-step: an adaptive solver on a barely trained field can run away
+
+
 def test_both_notebooks_exist():
     assert {p.name for p in NOTEBOOKS} == {"01_perturbseq_eda.ipynb", "02_trajectory_viz.ipynb"}
 
