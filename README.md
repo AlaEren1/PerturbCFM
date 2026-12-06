@@ -140,11 +140,27 @@ split-half **noise ceiling**.
 | 1. pseudobulk shift | noise-scaled RMSE and skill (`1 - MSE / MSE(no change)`), inverse-variance-weighted LFC Pearson r, top-DEG Pearson r |
 | 2. population (PIE-style) | DEG AUPRC and top-K Jaccard (Welch test + Benjamini-Hochberg), sign concordance, LFC Spearman, Perturbation Discrimination Score (PDS) |
 | 3. distributional | debiased Sinkhorn divergence in PCA space, gene-wise exact W1 / W2 (POT), Fano-factor error |
+| epistasis | `gain_add` = 1 − SSE(prediction) / SSE(additive), non-target genes; `combo_seen2` only |
 
 Choices that keep comparisons honest: the perturbed target genes are **excluded** from gene-wise metrics by default; an oracle that knows the true expected
 shift scores a noise-scaled RMSE of about 1, not 0, so every number is shown next to the "no change" value; `PDS = 0.5` is the level of a predictor with no
 perturbation-specific information (averaged over a context); summaries and bootstrap intervals use **perturbations** as the unit; the test split is touched only
-by `evaluate.py`. The "PIE-style" metrics follow the project plan's description; this repository does not use or reproduce the Arc Institute's `cell-eval` package.
+by `evaluate.py`. **Gain over additive** (`gain_add`) asks the epistasis question directly: is the prediction closer to the observed shift of a combination than the plain sum of its two training singletons?
+It is 0 for `Additive` by construction and positive only when a predictor beats additivity. It is defined only where every target has a training singleton (`combo_seen2`) and is reported as "—" elsewhere:
+with a missing single, the additive reference is not additivity, so a "gain" there would measure knowledge of an unseen gene, not epistasis. A Pearson correlation between (prediction − additive) and (observed − additive)
+was rejected on purpose, because both sides share the −additive term and a "no change" predictor scores well on buffering combinations. `gain_add_ceiling` (per-condition CSVs) is the score of an oracle that
+knows the true mean shift: an *upper bound*, not a target, because the additive reference is built from noisy singletons that no predictor trained on them can denoise.
+
+**Tier 3 cost and its cap.** Sinkhorn is O(n²) in cells per side, so Tier 3 uses a seeded subsample of at most `tier3_max_cells` (default 200; `evaluate.py --tier3-max-cells`) cells per side, with identical rows for every predictor.
+This is separate from `max_cells` (500), which fixes the control cells every predictor sees and therefore the Tier 1-2 numbers. The cap is stored in every result (`info.json`, report header): Sinkhorn / W1 / Fano values carry a
+finite-sample bias that depends on it, so compare them only across runs with the same cap. On Norman the full baseline benchmark with Tier 3 on takes about 1.5 minutes (it did not finish in 13 minutes before the fix: a few large-effect
+conditions triggered a 30-second log-domain retry that ended at the same error as the fast solver).
+
+**Several splits.** `scripts/run_multisplit_baselines.py` (module `perturb_cfm/multisplit.py`) repeats the baseline benchmark over several `data.split.seed` values and reports mean ± SD of the per-split subgroup means,
+the number of perturbations per subgroup in each split and paired per-split differences. The SD is descriptive, not a confidence interval (test sets of different splits overlap). A trained checkpoint is tied to one split
+(data fingerprint), so the multi-split protocol for the model means one training run per split (`predictors_factory`).
+
+The "PIE-style" metrics follow the project plan's description; this repository does not use or reproduce the Arc Institute's `cell-eval` package.
 
 ---
 
@@ -159,7 +175,7 @@ uv venv --python 3.13 .venv
 .venv\Scripts\activate                      # Linux / macOS: source .venv/bin/activate
 uv pip install -r requirements.txt          # pinned scientific stack (torch, PyG, POT, scanpy, ...)
 uv pip install -e . --no-deps               # the perturb_cfm package
-pytest tests                                # 65 tests, about 2 minutes on a CPU
+pytest tests                                # 77 tests, about 2 minutes on a CPU
 ```
 
 * The default PyPI `torch` wheel is used (CPU on Windows). For a GPU, install the matching CUDA build of PyTorch first; this path is untested here.
@@ -180,6 +196,17 @@ python evaluate.py --run-dir runs/smoke
 
 Measured on a 4-thread Windows CPU: training 48 s, evaluation 20 s. This checks the plumbing; the model is tiny and the data synthetic.
 The notebooks then read these outputs: `jupyter lab notebooks/` (see [layout](#10-repository-layout)).
+
+### Pilot on real Norman counts (reduced model, a few minutes, CPU)
+
+```bash
+python train.py    --config configs/pilot.yaml                      # needs data/norman2019 and data/priors (scripts/fetch_*.py)
+python evaluate.py --run-dir runs/norman2019_pilot --no-tier3       # drop --no-tier3 for the full table
+```
+
+`configs/pilot.yaml` has the **same `data:` block as `configs/norman.yaml`** (same panel, same split) and a small model (latent 32, vector field 128 x 3, 600 VAE + 300 flow steps, fixed-step `midpoint` ODE solver).
+It is a health check before a GPU run: does the pipeline run on real raw counts, does the latent stay alive, do the losses fall. It is **not** a result and must not be quoted as one.
+Measured on the 4-thread CPU: 36 s of data setup, 600 VAE steps at 14 it/s, 300 flow steps at about 2 it/s, three in-training validations of 13 to 15 s each: **4 min 26 s** to train, then about 3 min to evaluate (it rebuilds the data).
 
 ### Full-size configuration
 
@@ -217,7 +244,7 @@ Test split, 14 perturbations (4 `unseen_single`, 1 `combo_seen0`, 6 `combo_seen1
 * The synthetic generator is negative-binomial by construction, and no GO/STRING prior here comes from real annotation.
 * Checkpoint selection on validation PDS is noisy at this scale (7 validation perturbations); `val/flow_loss` is the more stable signal (see `PROGRESS.md`).
 
-### Real data: baselines on Norman et al. (2019), no model trained yet
+### Real data: baselines on Norman et al. (2019), no full-size model trained yet
 
 K562 CRISPRa Perturb-seq (scPerturb release, Zenodo [10.5281/zenodo.7041849](https://doi.org/10.5281/zenodo.7041849)): 111,445 cells, 2,057 genes kept by a minimum-expression HVG filter
 (`hvg_min_mean = 0.05` UMI/cell) plus 3 unmeasured targets. Prior graph = GO biological process + STRING v12 (score ≥ 700) + training-control co-expression: 16.7% isolated nodes, and 75% of the
@@ -237,6 +264,21 @@ metrics that do not depend on the noise estimate:
 * **Headroom is on unseen genes**: for the 16 `unseen_single` perturbations every baseline (about 0.45) is far from the ceiling (0.80), and PDS stays near the null (0.73 to 0.76).
 * **The priors matter, but not enough for unseen genes.** GraphRidge minus TrainMean is +0.076 with GO + STRING and −0.011 with co-expression alone (same panel); on `unseen_single` it stays at −0.014.
 * One split and 16 unseen singles: treat differences of a few hundredths as noise. The variance-weighted metrics (`ns_skill`, `pearson_w`) are reliable on this panel only because of the HVG filter; the evaluator warns when they are not.
+
+**Five random splits (seeds 42 to 46; baselines only, mean ± SD over splits of the per-split subgroup mean).** Test sets hold 65 to 81 perturbations; `unseen_single` is 16 in every split, but `combo_seen0` ranges from 1 to 8
+(read it as anecdote). The SD is descriptive, not a confidence interval (test sets overlap); the paired differences below cancel most of the split-to-split variation.
+
+| predictor | Pearson, all | Pearson, `unseen_single` | Pearson, `combo_seen2` | PDS, `unseen_single` | Gain vs Additive, `combo_seen2` |
+|---|---|---|---|---|---|
+| TrainMean | 0.524 ± 0.023 | 0.430 ± 0.060 | 0.607 ± 0.038 | 0.751 ± 0.034 | −1.500 ± 0.175 |
+| Additive | 0.565 ± 0.035 | 0 (no information) | 0.871 ± 0.011 | 0.751 ± 0.027 | 0 (by definition) |
+| GraphRidge | 0.586 ± 0.012 | 0.414 ± 0.067 | 0.729 ± 0.022 | 0.777 ± 0.039 | −0.799 ± 0.204 |
+| GraphRidge + PCA10 | 0.629 ± 0.013 | 0.419 ± 0.070 | 0.795 ± 0.020 | 0.781 ± 0.036 | −0.346 ± 0.048 |
+| split-half noise ceiling | 0.849 ± 0.020 | 0.786 ± 0.035 | 0.874 ± 0.016 | 1.000 | n/a |
+
+* **The seed-42 picture holds on every split.** GraphRidge + PCA10 beats TrainMean on Pearson (all) in 5 of 5 splits (+0.105 ± 0.029), but on `unseen_single` it does not (−0.011 ± 0.013, better in 1 of 5): the prior graph does not help a linear model predict the *shift* of an unseen gene. Its only gain there is discrimination: PDS +0.030 ± 0.022 over TrainMean (better in 5 of 5; the PDS null is about 0.75).
+* **Nothing beats additivity on seen combinations.** `gain_add` on `combo_seen2` is negative for every baseline in every split (best: GraphRidge + PCA10, −0.346 ± 0.048). The oracle upper bound is about 0.73 to 0.79 per split, so there is measurable room beyond the sum of singles (part of it is the noise in the singletons themselves, which no predictor can remove). This is the bar a trained model has to clear on seen combinations.
+* The Sinkhorn-based `sinkhorn_skill` (200 cells per side) ranks the predictors like the shift metrics (Additive 0.345 on `combo_seen2`, GraphRidge + PCA10 0.308); read it only against runs with the same cell cap.
 
 The step that matters next is training the model on this data and comparing it with these baselines (a model that cannot beat Additive on seen combinations and TrainMean on unseen genes has not earned its complexity).
 
@@ -269,7 +311,7 @@ If TrainMean or GraphRidge already approach the noise ceiling on your OOD splits
 
 * Seeds are set from the config (`seed`, `deterministic`); the resolved config, split assignment, gene list, prior graph and data checksum are saved with every run (`runs/<name>/`).
 * Checkpoints are written atomically and contain weights, optimiser, EMA, scaler, early-stopping state and RNG state; resume (`--resume auto`) is statistically equivalent to an uninterrupted run, not bit-identical (batch order is not replayed).
-* `pytest tests` (65 tests): config validation, leak-free splits and prior graph, baselines, every metric against a known truth (including oracle / null sensitivity controls),
+* `pytest tests` (77 tests): config validation, leak-free splits and prior graph, baselines, every metric against a known truth (including oracle / null sensitivity controls),
   training (two phases, collapse guard, early stopping, resume, bf16), evaluation CLI.
 * `dev_checks/` keeps the exploratory scripts behind the design decisions (for example the β sweep showing latent collapse at `β = 1`).
 
@@ -277,7 +319,7 @@ If TrainMean or GraphRidge already approach the noise ceiling on your OOD splits
 
 ## 9. Limitations and untested paths
 
-* **No model has been trained on real data yet.** The only real-data result is the baseline benchmark on Norman et al. above (one split, 16 unseen singles); the model results shown are synthetic plumbing checks.
+* **No full-size model has been trained on real data yet.** The real-data results are the baseline benchmarks on Norman et al. above (five splits, 16 unseen singles each); the only model run on real counts is the 300-step CPU *pilot* (`configs/pilot.yaml`), a health check whose numbers are not results. The model results shown in the tables are synthetic plumbing checks.
 * **Untested:** fp16 and every CUDA path (bf16 autocast was tested on CPU only); Linux and macOS; `num_workers > 0` through the trainer; validation wall-time at full scale; the conda environment file.
 * **Dose** is not modelled (not identifiable here); **joint VAE fine-tuning** during the flow phase is not implemented (`freeze_vae_in_flow=false` raises).
 * The data fingerprint does not cover the counts matrix; validation is used both for the GraphRidge penalty and for checkpoint selection, so validation numbers are optimistic (test is used only by `evaluate.py`).
@@ -288,9 +330,9 @@ If TrainMean or GraphRidge already approach the noise ceiling on your OOD splits
 ## 10. Repository layout
 
 ```
-configs/config.yaml        full-size defaults (typed, strictly validated)      configs/smoke.yaml   CPU smoke test      configs/norman.yaml   real-data example
-perturb_cfm/               utils.py  dataset.py  model.py  baselines.py  metrics.py
-scripts/                   fetch_norman.py  fetch_priors.py   (download + format data and prior knowledge; run with `python -I`)
+configs/config.yaml        full-size defaults (typed, strictly validated)      configs/smoke.yaml   CPU smoke test      configs/norman.yaml   real-data example      configs/pilot.yaml   reduced model on Norman
+perturb_cfm/               utils.py  dataset.py  model.py  baselines.py  metrics.py  multisplit.py
+scripts/                   fetch_norman.py  fetch_priors.py   (download + format data and prior knowledge)    run_multisplit_baselines.py   (run these with `python -I`)
 train.py                   two-phase trainer + CLI          evaluate.py   checkpoint evaluation CLI
 notebooks/                 01_perturbseq_eda.ipynb          02_trajectory_viz.ipynb
 tests/                     pytest suite                     dev_checks/   exploratory / regression scripts

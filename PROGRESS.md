@@ -1,6 +1,6 @@
 # PerturbCFM: progress and hand-off notes
 
-Last updated: 2026-12-05. Read `PROJECT_PLAN.md` for the design; this file records **what exists, how to run it, what
+Last updated: 2026-12-06. Read `PROJECT_PLAN.md` for the design; this file records **what exists, how to run it, what
 was decided and why, what is verified and what is not**. If you lose the chat, this is the file to start from.
 
 ## Status
@@ -15,7 +15,7 @@ STEP 3 (core code) and STEP 4 (notebooks, README, git) are complete. What is mis
 | `perturb_cfm/baselines.py` | ControlMean, **TrainMean (added)**, Additive, GraphRidge |
 | `perturb_cfm/metrics.py` | NS-RMSE, PIE metrics, Sinkhorn divergence / W1 / Fano, evaluator, benchmark suite, model adapter |
 | `train.py`, `evaluate.py` | two-phase trainer + CLI; checkpoint evaluation CLI with `rich` tables |
-| `tests/` | 65 pytest tests (data, baselines, metrics, training, evaluation, repo hygiene); verified in a fresh venv built from the README commands |
+| `tests/` | 77 pytest tests (data, baselines, metrics, Tier-3 / gain_add, multi-split, training, evaluation, repo hygiene); the first 65 were verified in a fresh venv built from the README commands |
 | `dev_checks/` | exploratory/regression scripts and the evidence for design decisions (not pytest) |
 | `notebooks/` | `01_perturbseq_eda`, `02_trajectory_viz`: committed WITHOUT outputs, executed end to end in a copy (0 errors); no training code (tested) |
 | `README.md`, `configs/smoke.yaml` | PI-facing README (all commands run, numbers measured, references verified by search); 1-minute CPU smoke config |
@@ -32,7 +32,7 @@ STEP 3 (core code) and STEP 4 (notebooks, README, git) are complete. What is mis
   is ASCII-safe; files keep Unicode.
 
 ```
-pytest tests                                   # 49 tests, ~2 min, CPU
+pytest tests                                   # 77 tests, ~2 min, CPU
 python train.py --config configs/smoke.yaml && python evaluate.py --run-dir runs/smoke   # ~1 min total, synthetic
 python train.py --config configs/config.yaml --set train.flow_steps=5000     # --resume auto to continue
 python evaluate.py --run-dir runs/perturbcfm_synthetic [--which latest] [--split test]
@@ -130,9 +130,38 @@ validation is used twice (GraphRidge alpha, checkpoint selection), so validation
 * Incident: the dev-check scripts once wiped `data/` (they did `rmtree(ROOT / "data")`); data were restored (md5 re-verified, results reproduced exactly) and the scripts now delete only
   `data/synthetic` (test-enforced).
 
-## Next steps (not started)
+## Evaluation rigor, multi-split and pilot (2026-12-06)
 
-1. Real data (Norman) is wired up; next: train PerturbCFM on it (GPU recommended: ~1.1 s/step at default size on this CPU), compare with the baselines above, multiple seeds, "gain over additive" metric, Tier 3 with a progress counter.
-2. DONE: MIT licence chosen by the author (LICENSE, `license` in pyproject.toml), author / affiliation / repository URL added to the README; repository: https://github.com/AlaEren1/PerturbCFM (public).
+**Tier 3 was never slow on average; four conditions were.** Profiled on Norman (67 test conditions): most score in 0.1-0.3 s, but RUNX1T1, ELMSAN1_MAP2K3, CNN1_ETS2 and MAP2K3_MAP2K6 (large effects,
+predicted cloud far from the observed one) took 30-70 s. Cause: the scaling-form Sinkhorn ended at a marginal error of ~2e-4, just above the old 1e-4 acceptance bar, so `entropic_cost` ran a 30 s
+log-domain retry (n = 500) that ended at the SAME error and then overwrote the first plan. Cell count was not the driver (C19ORF26, 872 cells, took 0.3 s); a cap alone did not remove it either
+(C19ORF26 at 200 cells still did a 3 s retry). Fixes (`metrics.py`): accept a finite plan within the existing 1e-3 "approximate" tolerance, keep the better of two plans, retry only on failure;
+`EvalConfig.tier3_max_cells = 200` (seeded subsample, same rows for every predictor, recorded in meta / info.json / report header); `progress_every` log line (`evaluate.py` installs the INFO handler).
+`max_cells` (500) still decides the control cells every predictor sees, so Tier 1-2 are untouched: verified bit-identical (20 columns x 6 predictors, max abs diff 0.0) against `runs/norman2019_priors_tier12`.
+Full baseline benchmark with Tier 3 on, one Norman split: **84 s** (before: > 13 min, unfinished).
+
+**`gain_add` (epistasis).** 1 - SSE(pred, obs) / SSE(additive, obs), non-target genes, defined only when EVERY target has a training singleton (= `combo_seen2`), NaN elsewhere; Additive = 0 exactly.
+Rejected on purpose: Pearson(pred - add, obs - add) (both sides share -add; a "no change" predictor scores well on buffering combinations). `gain_add_ceiling` = oracle that knows the true mean shift = an UPPER BOUND
+(the additive reference carries the noise of its own singletons). No half-sample ceiling (error-type column, like `ns_*`). Shown in `evaluate.py` as "Gain vs Additive"; the "all" block is combo_seen2 only (marked `n=`).
+
+**Multi-split (`perturb_cfm/multisplit.py`, `scripts/run_multisplit_baselines.py`).** Varies only `data.split.seed` (experiment seed fixed), frees the data between splits, aggregates mean +/- SD of the per-split
+subgroup means, `n_per_split`, paired per-split differences. The SD is descriptive (overlapping test sets). A checkpoint is bound to one split by the data fingerprint, so the model needs one training run per split
+(`predictors_factory`). Output of the first real run: `runs/norman2019_multisplit/` (5 splits, seeds 42-46, ~6 min total with Tier 3 on).
+
+**Findings, Norman baselines over 5 splits (not a model result):** GraphRidge+PCA10 beats TrainMean on Pearson(all) in 5/5 splits (+0.105 +/- 0.029) but NOT on `unseen_single` (-0.011 +/- 0.013, better in 1/5);
+its only edge there is PDS (+0.030 +/- 0.022, 5/5; null ~0.75). `gain_add` on combo_seen2 is negative for every baseline in every split (best GraphRidge+PCA10 -0.346 +/- 0.048; oracle bound 0.73-0.79).
+`combo_seen0` has 1-8 test perturbations per split: anecdote only. Seed-42 numbers (0.519 / 0.525 / 0.595 / 0.635) are reproduced exactly.
+
+**Pilot (`configs/pilot.yaml`; data block identical to `norman.yaml`).** Real Norman counts, latent 32, vector field 128 x 3, 600 VAE + 300 flow steps, midpoint ODE (10 steps), EMA 0.99. Measured on this CPU:
+training **4 min 26 s** (36 s setup, VAE 14 it/s, flow ~2 it/s, three in-training validations of 13-15 s), evaluation ~3 min. Health check passed: 32/32 active latent dims at every report (KL/cell ~50 with beta 0.01),
+flow CFM loss 0.46 -> 0.28, val flow loss 0.71 -> 0.56, val PDS 0.52 -> 0.67 (41 val perts: noisy). "Active dims" is a necessary check, not proof the latent is good. On test the pilot sits about at GraphRidge level
+on `unseen_single` and below Additive on `combo_seen2` (gain_add -1.32), as expected for 300 flow steps: NOT a result.
+`evaluate.py` / `train.py` must be run WITHOUT `python -I` (they import each other from the project root); `-I` is only for `scripts/`.
+
+## Next steps
+
+1. Move the repo to the cloud GPU (Colab / Kaggle): fetch data with `scripts/fetch_*.py`, then `train.py --config configs/norman.yaml` at default size (the GPU path is untested: check bf16 / cuda first with a short run). Decide the checkpoint monitor (`val/flow_loss` is steadier than `val/pds`).
+2. The model must beat Additive on `combo_seen2` (`gain_add` > 0) and TrainMean / GraphRidge on `unseen_single`, on several splits (one training run per split).
 3. Port the model-side scratch checks (`dev_checks/check_model_units.py`) into `tests/` as pytest.
 4. Decide `EvalConfig` placement in the YAML schema.
+
