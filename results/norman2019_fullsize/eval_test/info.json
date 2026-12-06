@@ -1,0 +1,22 @@
+{
+ "synthetic": false,
+ "split": "test",
+ "checkpoint": "runs/norman2019/checkpoints/best.pt",
+ "phase": 2,
+ "step": 1500,
+ "weights": "ema",
+ "exclude_targets": true,
+ "tau0_sq": 0.0004254194130774733,
+ "tier1_warning": null,
+ "guidance": 1.0,
+ "solver": "dopri5",
+ "n_count_samples": 4,
+ "n_per_subgroup": {
+  "unseen_single": 16,
+  "combo_seen0": 5,
+  "combo_seen1": 22,
+  "combo_seen2": 24
+ },
+ "tier3_max_cells": 200,
+ "max_cells": 500
+}

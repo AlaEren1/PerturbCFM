@@ -1,0 +1,74 @@
+{
+ "h5ad_path": "data/norman2019/norman2019_counts.h5ad",
+ "h5ad_sha256": "f44013e3373ac74950115a28e6545c09bc262ac27c1a096dd8315f69405299e8",
+ "anndata_version": "0.13.4",
+ "seed": 42,
+ "context_names": [
+  "K562"
+ ],
+ "summary": {
+  "is_synthetic": false,
+  "n_cells": {
+   "train": 65869,
+   "val": 17022,
+   "test": 28554
+  },
+  "n_genes": 2057,
+  "contexts": [
+   "K562"
+  ],
+  "perturbations": {
+   "train": {
+    "train": 128
+   },
+   "val": {
+    "combo_seen1": 22,
+    "unseen_single": 10,
+    "combo_seen0": 1,
+    "combo_seen2": 8
+   },
+   "test": {
+    "combo_seen1": 22,
+    "unseen_single": 16,
+    "combo_seen0": 5,
+    "combo_seen2": 24
+   }
+  },
+  "test_genes": [
+   "C19ORF26",
+   "C3ORF72",
+   "CITED1",
+   "HES7",
+   "KIAA1804",
+   "MAP2K3",
+   "MIDN",
+   "OSR2",
+   "PRTG",
+   "PTPN1",
+   "PTPN9",
+   "RUNX1T1",
+   "S1PR2",
+   "TBX3",
+   "TMSB4X",
+   "UBASH3A"
+  ],
+  "graph": {
+   "n_nodes": 2060,
+   "n_measured": 2057,
+   "n_directed_edges": 36526,
+   "undirected_edges_per_source": {
+    "go": 7478,
+    "string": 5755,
+    "coexpr": 6851
+   },
+   "gene_coverage_per_source": {
+    "go": 0.704,
+    "string": 0.622,
+    "coexpr": 0.315
+   },
+   "n_isolated_nodes": 345,
+   "frac_targets_with_edge": 0.9333333333333333,
+   "coexpr_n_cells": 9483
+  }
+ }
+}

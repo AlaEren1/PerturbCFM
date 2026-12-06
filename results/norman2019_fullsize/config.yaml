@@ -1,0 +1,151 @@
+name: norman2019
+seed: 42
+output_dir: runs
+device: auto
+deterministic: false
+data:
+  h5ad_path: data/norman2019/norman2019_counts.h5ad
+  counts_layer: counts
+  perturbation_key: perturbation
+  control_labels:
+  - control
+  combo_separator: _
+  context_key:
+  - cell_line
+  modality_key: null
+  default_modality: CRISPRa
+  gene_name_key: null
+  uppercase_genes: true
+  min_cells_per_perturbation: 20
+  min_train_controls_per_context: 100
+  target_sum: 10000.0
+  n_top_genes: 2000
+  hvg_cells: train
+  hvg_min_mean: 0.05
+  loader:
+    perts_per_batch: 16
+    cells_per_pert: 64
+    min_cells_per_group: 8
+    vae_batch_size: 256
+    num_workers: 0
+    pin_memory: false
+  split:
+    seed: null
+    unseen_gene_frac: 0.15
+    val_gene_frac: 0.1
+    test_combo_frac: 0.3
+    val_combo_frac: 0.1
+    strict_unseen_genes: true
+    control_fractions:
+    - 0.8
+    - 0.1
+    - 0.1
+  graph:
+    go_annotations_path: data/priors/goa_human.gaf.gz
+    go_term_min_genes: 5
+    go_term_max_genes: 500
+    go_top_k: 20
+    go_min_jaccard: 0.1
+    string_links_path: data/priors/string_v12_human_hc700_symbols.txt
+    string_info_path: null
+    string_min_score: 700
+    use_coexpression: true
+    coexpr_method: pearson
+    coexpr_top_k: 20
+    coexpr_min_abs_corr: 0.1
+    coexpr_max_cells: 20000
+    go_weight: 1.0
+    string_weight: 1.0
+    coexpr_weight: 1.0
+    include_prior_only_genes: false
+    spectral_dim: 16
+    pathway_dim: 16
+  synthetic:
+    generate_if_missing: true
+    n_genes: 500
+    n_single_perts: 40
+    n_combo_perts: 40
+    n_contexts: 2
+    n_modules: 12
+    cells_per_pert_min: 60
+    cells_per_pert_max: 160
+    n_control_cells_per_context: 1500
+    mean_umi_per_gene: 4.0
+    modality: CRISPRa
+    label_style: plain
+    seed: null
+model:
+  vae:
+    latent_dim: 64
+    hidden_dims:
+    - 512
+    - 256
+    context_embed_dim: 16
+    dropout: 0.1
+    beta_kl: 0.01
+    dispersion: gene
+    log1p_weight: 0.0
+    flow_latent: mean
+  perturb_encoder:
+    hidden_dim: 128
+    learnable_node_dim: 32
+    n_gat_layers: 2
+    gat_heads: 4
+    n_set_layers: 2
+    set_heads: 4
+    dropout: 0.1
+    use_edge_attr: true
+    use_basal_expression: true
+    node_embed_dropout: 0.5
+    use_hill: true
+    hill_k_init: 1.0
+    hill_n_init: 1.5
+  vector_field:
+    hidden_dim: 512
+    depth: 6
+    time_embed_dim: 128
+    context_embed_dim: 16
+    mlp_ratio: 4.0
+    dropout: 0.0
+  ot:
+    method: exact
+    reg: 0.05
+    sigma_min: 0.01
+  cfg:
+    p_drop: 0.1
+    guidance_weight: 1.0
+  ode:
+    solver: dopri5
+    rtol: 0.0001
+    atol: 1.0e-05
+    n_steps: 20
+train:
+  vae_steps: 3000
+  vae_lr: 0.001
+  kl_warmup_steps: 1000
+  flow_steps: 20000
+  flow_lr: 0.0003
+  freeze_vae_in_flow: true
+  lambda_nspb: 0.1
+  nspb_variance_floor: 0.001
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  warmup_steps: 500
+  min_lr_ratio: 0.01
+  ema_decay: 0.999
+  amp: none
+  log_every: 50
+  eval_every: 500
+  n_val_batches: 20
+  checkpoint_every: 1000
+  keep_last: 3
+  monitor: val/flow_loss
+  monitor_mode: min
+  checkpoint_dir: null
+  early_stop_metrics:
+  - val/pds
+  - val/sinkhorn_skill
+  patience: 10
+  min_delta: 0.001
+  val_max_cells: 200
+  min_active_frac: 0.25

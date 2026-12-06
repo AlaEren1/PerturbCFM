@@ -1,0 +1,44 @@
+{
+ "name": "norman2019",
+ "fingerprint": "2271e97ab3bf394e",
+ "synthetic": false,
+ "phase1": {
+  "val/vae_nll": 1876.831494140625,
+  "val/vae_kl": 143.49564437866212,
+  "latent/active_units": 64.0,
+  "latent/active_frac": 1.0,
+  "latent/kl_per_cell": 143.63467407226562
+ },
+ "phase2": {
+  "steps_done": 6000,
+  "stopped_early": true,
+  "best": {
+   "step": 4500,
+   "file": "best.pt",
+   "metric": 0.795615154504776
+  },
+  "last_val": {
+   "val/flow_loss": 0.9287062495946884,
+   "val/cfm": 0.7493816256523133,
+   "val/nspb": 1.79324614405632,
+   "val/pds": 0.7792682926829269,
+   "val/pds_with_targets": 0.7798780487804879,
+   "val/sinkhorn": 75.50228171625069,
+   "val/sinkhorn_skill": 0.09496975182396082,
+   "val/pearson_w": 0.553909207685267,
+   "val/pearson_all": 0.591947017137535,
+   "val/pearson_top20": 0.7523123820320938,
+   "val/pearson_top50": 0.7387323902553463,
+   "val/ns_skill": 0.10460310345937308,
+   "val/ns_rmse": 2.218745940180367,
+   "val/deg_auprc": 0.5399639225641676,
+   "val/jaccard_top20": 0.18580152988689344,
+   "val/sign_concordance": 0.7886323927963285,
+   "val/lfc_spearman": 0.4815643054975766,
+   "val/w1_top": 0.35521815317433053,
+   "val/w2_top": 0.48761474286637657,
+   "val/fano_err": 0.17038961699823055,
+   "val/n_perturbations": 41.0
+  }
+ }
+}

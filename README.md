@@ -2,11 +2,11 @@
 
 **Predicting single-cell transcriptional responses to genetic perturbations with prior-graph-conditioned, minibatch optimal-transport flow matching on a count-aware latent space.**
 
-> **Status: research code, version 0.1.0. The model has only been trained on synthetic data; on real data (Norman et al. 2019) only the baseline benchmark has been run so far.**
-> The pipeline (data → training → evaluation) runs end to end and is covered by 65 automated tests, but on the bundled
-> synthetic data the smoke-trained model does **not** beat simple baselines (see [Results so far](#6-results-so-far-and-what-they-do-and-do-not-mean)).
-> Nothing here should be read as evidence that the method works on real biology. That is what the benchmark in
-> [Evaluation](#3-evaluation-protocol) is built to decide.
+> **Status: research code, version 0.1.0. One full-size model has been trained on real data (Norman et al. 2019, one split, one training run, one T4 GPU). The result is mixed: it is competitive with the best simple baselines but does not clearly beat them.**
+> The pipeline (data → training → evaluation) runs end to end and is covered by 77 automated tests. On the real Norman test split the model is on par with the sum-of-singletons
+> (Additive) baseline on overall discrimination (PDS 0.818 vs 0.817), has a modest edge over GraphRidge on weighted LFC correlation and on top-gene Wasserstein distance, **does not** beat Additive on
+> combinations of two seen genes (`combo_seen2`) and **does not** beat the TrainMean baseline on DEG AUPRC for unseen genes (see
+> [Results](#6-results-so-far-and-what-they-do-and-do-not-mean)). It is one split and one seed: the intervals are wide and nothing here supports a claim about causal biology or about clinical use.
 
 **Author:** Ali Eren Onay, Kocaeli University, Faculty of Medicine · **Repository:** <https://github.com/AlaEren1/PerturbCFM> · **License:** MIT (see [LICENSE](LICENSE))
 
@@ -217,7 +217,8 @@ python evaluate.py --run-dir runs/perturbcfm_synthetic --split test
 
 Overrides without editing YAML: `--set train.flow_steps=5000 --set model.vae.beta_kl=0.01` (repeatable). **Runtime:** measured on the same 4-thread CPU, the
 default model trains at about 25 steps/s (VAE) and **0.8 steps/s (flow)**, so the default 3,000 + 20,000 steps would take roughly 2 minutes plus **about 7 hours**
-(an extrapolation, not a measured full run) before validation overhead. In practice that is a GPU-class job, and the GPU path is untested here.
+(an extrapolation, not a measured full run) before validation overhead. In practice that is a GPU-class job. The full-size `configs/norman.yaml` run was done on a Colab **T4 GPU in fp32** (`amp: none`):
+3,000 VAE steps plus 6,000 flow steps (early-stopped; budget 20,000) took about 22 minutes including in-loop validation (log: `results/norman2019_fullsize/train.log`). bf16/fp16 on GPU are still untested.
 
 `evaluate.py` rebuilds the model and data from the **checkpoint's own config**, refuses to run if the data differ from training (fingerprint over genes, contexts and
 split assignment; it does not cover the counts matrix), evaluates the EMA weights by default, and writes markdown / CSV / JSON next to the run. It prints, per subgroup
@@ -227,8 +228,8 @@ split assignment; it does not cover the counts matrix), evaluates the EMA weight
 
 ## 6. Results so far and what they do and do not mean
 
-The only results are from the smoke run on **synthetic** data whose gene priors are *derived from the planted truth*, so strong baselines are expected there.
-Test split, 14 perturbations (4 `unseen_single`, 1 `combo_seen0`, 6 `combo_seen1`, 3 `combo_seen2`); mean ± SEM over perturbations:
+There are two sets of results: the smoke run on **synthetic** data (a plumbing check) and the full-size run on **real Norman data** (further down). The synthetic priors are *derived from the planted truth*, so strong baselines are expected there.
+Synthetic smoke run, test split, 14 perturbations (4 `unseen_single`, 1 `combo_seen0`, 6 `combo_seen1`, 3 `combo_seen2`); mean ± SEM over perturbations:
 
 | predictor | NS-skill ↑ | LFC r (weighted) ↑ | PDS ↑ |
 |---|---|---|---|
@@ -244,7 +245,7 @@ Test split, 14 perturbations (4 `unseen_single`, 1 `combo_seen0`, 6 `combo_seen1
 * The synthetic generator is negative-binomial by construction, and no GO/STRING prior here comes from real annotation.
 * Checkpoint selection on validation PDS is noisy at this scale (7 validation perturbations); `val/flow_loss` is the more stable signal (see `PROGRESS.md`).
 
-### Real data: baselines on Norman et al. (2019), no full-size model trained yet
+### Real data: baselines on Norman et al. (2019)
 
 K562 CRISPRa Perturb-seq (scPerturb release, Zenodo [10.5281/zenodo.7041849](https://doi.org/10.5281/zenodo.7041849)): 111,445 cells, 2,057 genes kept by a minimum-expression HVG filter
 (`hvg_min_mean = 0.05` UMI/cell) plus 3 unmeasured targets. Prior graph = GO biological process + STRING v12 (score ≥ 700) + training-control co-expression: 16.7% isolated nodes, and 75% of the
@@ -281,7 +282,40 @@ metrics that do not depend on the noise estimate:
 * The oracle upper bound on `gain_add` is about 0.73 to 0.79 per split, so there is measurable room beyond the sum of singles (part of it is the noise in the singletons themselves, which a model trained on them can only partly remove). A trained model should be judged on the median and on the fraction of combinations it predicts better than additivity, not on the mean alone.
 * The Sinkhorn-based `sinkhorn_skill` (200 cells per side) ranks the predictors like the shift metrics (Additive 0.345 on `combo_seen2`, GraphRidge + PCA10 0.308); read it only against runs with the same cell cap.
 
-The step that matters next is training the model on this data and comparing it with these baselines (a model that cannot beat Additive on seen combinations and TrainMean on unseen genes has not earned its complexity).
+### Real data: full-size PerturbCFM on Norman et al. (2019), one split, one training run
+
+`configs/norman.yaml` at the default model size (NB-VAE latent 64, 2,057 genes; parameters: VAE 2.44 M, perturbation encoder 0.47 M, vector field 18.3 M), trained on a Colab T4: 3,000 VAE steps (64 of 64 latent units active), then flow matching with
+early stopping on validation. **Selection:** `best.pt` is the checkpoint with the lowest `val/flow_loss` (flow step 1,500); training stopped at flow step 6,000 after 10 evaluations without improvement in `val/pds` or `val/sinkhorn_skill`.
+`val/flow_loss` rose from 0.796 to 0.929 after step 1,500, so the model overfits quickly and the best checkpoint is early. Evaluation: test split (same split as the baselines above, seed 42, 67 perturbations), EMA weights, `dopri5`, Tier 3 at 200 cells per side.
+Mean ± SEM over perturbations (full tables, paired bootstrap intervals and per-condition values: [`results/norman2019_fullsize/`](results/norman2019_fullsize/eval_test/report.md)):
+
+| group (n) | predictor | LFC r (weighted) ↑ | LFC r top-20 ↑ | DEG AUPRC ↑ | PDS ↑ | Sinkhorn skill ↑ | W1 top ↓ |
+|---|---|---|---|---|---|---|---|
+| all (67) | TrainMean | 0.489 ± 0.036 | 0.633 ± 0.050 | 0.553 ± 0.019 | 0.500 ± 0.036 | 0.109 ± 0.022 | 0.452 ± 0.022 |
+| | Additive | 0.508 ± 0.049 | 0.584 ± 0.057 | 0.536 ± 0.033 | 0.817 ± 0.029 | 0.183 ± 0.025 | 0.393 ± 0.019 |
+| | GraphRidge | 0.567 ± 0.038 | 0.709 ± 0.045 | 0.590 ± 0.022 | 0.717 ± 0.035 | 0.159 ± 0.031 | 0.401 ± 0.018 |
+| | **PerturbCFM** | **0.612 ± 0.040** | **0.736 ± 0.051** | 0.587 ± 0.023 | **0.818 ± 0.029** | 0.171 ± 0.049 | **0.302 ± 0.017** |
+| | split-half noise ceiling | 0.804 ± 0.016 | 0.973 ± 0.014 | 0.708 ± 0.017 | 0.983 ± 0.010 | n/a | n/a |
+| `unseen_single` (16) | TrainMean | 0.440 ± 0.077 | 0.510 ± 0.134 | **0.475 ± 0.041** | 0.729 ± 0.064 | 0.050 ± 0.045 | 0.335 ± 0.035 |
+| | Additive (= no change) | 0.000 | 0.000 | 0.191 ± 0.027 | 0.724 ± 0.064 | 0.000 | 0.392 ± 0.042 |
+| | GraphRidge | 0.421 ± 0.070 | 0.546 ± 0.115 | 0.458 ± 0.040 | 0.762 ± 0.057 | **0.074 ± 0.034** | 0.328 ± 0.034 |
+| | **PerturbCFM** | **0.461 ± 0.067** | **0.662 ± 0.093** | 0.442 ± 0.043 | **0.808 ± 0.057** | −0.028 ± 0.087 | **0.292 ± 0.030** |
+| `combo_seen2` (24) | Additive | **0.854 ± 0.012** | **0.958 ± 0.007** | **0.767 ± 0.016** | **0.978 ± 0.016** | 0.346 ± 0.036 | 0.366 ± 0.030 |
+| | GraphRidge | 0.702 ± 0.037 | 0.843 ± 0.036 | 0.670 ± 0.028 | 0.760 ± 0.059 | 0.253 ± 0.039 | 0.434 ± 0.030 |
+| | **PerturbCFM** | 0.775 ± 0.027 | 0.878 ± 0.038 | 0.673 ± 0.025 | 0.852 ± 0.048 | **0.358 ± 0.046** | **0.285 ± 0.028** |
+
+What the numbers do and do not support (paired differences, 95% bootstrap intervals over perturbations, no multiple-comparison correction):
+
+* **Overall discrimination ties with Additive:** PDS 0.818 vs 0.817 (difference +0.002 [−0.055, +0.060]). The model is clearly better than GraphRidge on PDS (+0.101 [+0.047, +0.157]) and on weighted LFC r (+0.045 [+0.008, +0.083]), and better than Additive on weighted LFC r (+0.105 [+0.030, +0.179]) and on top-gene Wasserstein distance (W1 top lower by 0.091 [0.057, 0.126] than Additive). It is **not** better than GraphRidge on DEG AUPRC (−0.003 [−0.021, +0.016]).
+* **Unseen genes (`unseen_single`): a modest, uncertain edge.** Weighted LFC r 0.461 against TrainMean 0.440 (+0.021 [−0.036, +0.080]) and GraphRidge 0.421 (+0.040 [−0.023, +0.121]): not distinguishable. The top-20 LFC r is higher (0.662 vs 0.510 and 0.546; +0.153 [+0.018, +0.330] and +0.117 [+0.015, +0.253]), but that is a top-gene metric on 16 perturbations. DEG AUPRC is **below** TrainMean (0.442 vs 0.475, −0.033 [−0.064, 0.000]) and PDS is not significantly above TrainMean or GraphRidge. The Sinkhorn skill is slightly negative here (−0.028), i.e. the generated population is not closer to the truth than "no change" for unseen genes. (The +0.251 AUPRC difference that appears in the paired table is relative to the no-change baseline, whose AUPRC is 0.191; the model's own AUPRC is 0.442.)
+* **Epistasis: the bar was not met.** On `combo_seen2` Additive is better than the model on LFC r, AUPRC and PDS (PDS 0.978 vs 0.852). `gain_add` has mean −0.402 and **median −0.297**, and the model beats Additive on 5 of 24 combinations (21%; GraphRidge 3 of 24, 12.5%). The bar set for this metric (median > 0 and a majority of combinations beating Additive) is not reached; the model is closer to the data than the sum of singles only for a minority of combinations. The model does improve on GraphRidge here (mean `gain_add` +0.68 [+0.07, +1.68]), but the medians are about the same (−0.297 vs −0.317).
+* **Population-level metrics:** Sinkhorn skill 0.171 overall, against Additive 0.183 and GraphRidge 0.159 (no clear difference; against TrainMean +0.062 [−0.008, +0.123]); `combo_seen2` 0.358 against Additive 0.346. The `[no flow]` ablation scores exactly like ControlMean (zero shift), so all of the shift comes from the flow field.
+* **Validation peaks are optimistic.** The best validation PDS (0.8256) and best validation Sinkhorn skill (0.232) are the maxima over 12 validation evaluations (both at flow step 1,000, 41 validation perturbations), i.e. selected optimistically. The test values are 0.818 and 0.171. Report test numbers.
+* **Caveats:** one split (seed 42), one training run, one seed, so no estimate of training variance; the five-split baseline results above show how much a subgroup mean moves with the split (16 unseen singles per split); `combo_seen0` has 5 perturbations; intervals are wide and not corrected for the many metrics shown. None of this is evidence for or against causal mechanisms, and it is a benchmark result on one cell line, not a clinical claim.
+
+The step that matters next: one training run per split (five splits, as for the baselines), the median/fraction `gain_add` bar for the seen combinations, and an honest look at why validation flow loss rises after step 1,500 (more regularisation or a smaller field, not more steps).
+
+**Checkpoint.** `best.pt` (310 MB) is too large for git (`*.pt` is git-ignored). It is intended to be published as a GitHub Release asset and is not in the repository tree; the checkpoint is bound to the split and data by the data fingerprint (`2271e97ab3bf394e`), so use `--run-dir` with the matching `config.yaml` (stored in `results/norman2019_fullsize/`).
 
 ---
 
@@ -320,8 +354,9 @@ If TrainMean or GraphRidge already approach the noise ceiling on your OOD splits
 
 ## 9. Limitations and untested paths
 
-* **No full-size model has been trained on real data yet.** The real-data results are the baseline benchmarks on Norman et al. above (five splits, 16 unseen singles each); the only model run on real counts is the 300-step CPU *pilot* (`configs/pilot.yaml`), a health check whose numbers are not results. The model results shown in the tables are synthetic plumbing checks.
-* **Untested:** fp16 and every CUDA path (bf16 autocast was tested on CPU only); Linux and macOS; `num_workers > 0` through the trainer; validation wall-time at full scale; the conda environment file.
+* **One full-size model, one split, one training run.** The model result on real data (Norman, seed-42 split) comes from a single training run, so there is no estimate of training variance, and the baselines were run on five splits but the model on one. The 300-step CPU *pilot* (`configs/pilot.yaml`) is a health check, not a result.
+* **The model does not clearly beat the simple baselines** (see section 6): on par with Additive on overall PDS, below Additive on seen combinations, below TrainMean on unseen-gene DEG AUPRC. Validation flow loss rises after flow step 1,500, so the checkpoint is early and the model overfits.
+* **Untested:** fp16 and bf16 on GPU (the full-size run used fp32 on a Colab T4; bf16 autocast was tested on CPU only); Linux and macOS; `num_workers > 0` through the trainer; validation wall-time at full scale; the conda environment file.
 * **Dose** is not modelled (not identifiable here); **joint VAE fine-tuning** during the flow phase is not implemented (`freeze_vae_in_flow=false` raises).
 * The data fingerprint does not cover the counts matrix; validation is used both for the GraphRidge penalty and for checkpoint selection, so validation numbers are optimistic (test is used only by `evaluate.py`).
 * **Licence:** MIT (see [LICENSE](LICENSE)). It covers this repository's code and documentation; datasets and third-party packages keep their own licences.
@@ -338,6 +373,8 @@ train.py                   two-phase trainer + CLI          evaluate.py   checkp
 notebooks/                 01_perturbseq_eda.ipynb          02_trajectory_viz.ipynb
 tests/                     pytest suite                     dev_checks/   exploratory / regression scripts
 PROJECT_PLAN.md            original specification           PROGRESS.md   decisions, findings, limits, next steps
+PerturbCFM_White_Paper.md  short technical write-up of the Norman run and its limits
+results/norman2019_fullsize/   evaluation tables, logs, config and split of the full-size Norman run (the checkpoint itself is not in git)
 ```
 
 **Notebooks** (committed without outputs; they contain no training code and fail with a clear message if a run is missing):

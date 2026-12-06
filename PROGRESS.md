@@ -5,7 +5,7 @@ was decided and why, what is verified and what is not**. If you lose the chat, t
 
 ## Status
 
-STEP 3 (core code) and STEP 4 (notebooks, README, git) are complete. What is missing is **real-data work** (see Next steps).
+STEP 3 (core code) and STEP 4 (notebooks, README, git) are complete. **A full-size model has been trained once on real Norman data (Colab T4, 2026-12-06): mixed result, see 'Full-size Norman run' below.** Open: one training run per split, the `gain_add` bar, overfitting after flow step 1,500 (see Next steps).
 
 | file | state |
 |---|---|
@@ -90,7 +90,7 @@ working directory; "(test)" hard-coded in the report header.
 
 ## Known limits / untested
 
-fp16 and every CUDA path; `num_workers > 0` through the trainer; validation wall-time at real scale; resume is statistically
+fp16 and bf16 on GPU (the Norman full-size run used fp32 on a Colab T4: that CUDA path now works); `num_workers > 0` through the trainer; validation wall-time at real scale; resume is statistically
 equivalent, not bit-identical (batch order is not replayed); the data fingerprint covers genes, contexts and split
 assignment, **not the counts matrix**; trainer test-isolation is by construction (a source-text test), not a leak experiment;
 validation is used twice (GraphRidge alpha, checkpoint selection), so validation numbers are optimistic.
@@ -159,10 +159,27 @@ flow CFM loss 0.46 -> 0.28, val flow loss 0.71 -> 0.56, val PDS 0.52 -> 0.67 (41
 on `unseen_single` and below Additive on `combo_seen2` (gain_add -1.32), as expected for 300 flow steps: NOT a result.
 `evaluate.py` / `train.py` must be run WITHOUT `python -I` (they import each other from the project root); `-I` is only for `scripts/`.
 
+## Full-size Norman run (Colab T4, fp32, 2026-12-06): mixed result
+
+`configs/norman.yaml` at default size (latent 64, 2,057 genes, params VAE 2.44 M / encoder 0.47 M / vector field 18.3 M), 3,000 VAE steps (64/64 active latent units) + flow, ~22 min incl. validation. `best.pt` = lowest `val/flow_loss`
+(flow step 1,500, val flow loss 0.796); early stop at flow step 6,000 (10 evals without improvement in `val/pds` / `val/sinkhorn_skill`); val flow loss then rises to 0.929 (overfits). Evaluated on the seed-42 test split
+(67 perts; same split as the baselines), EMA, dopri5, Tier 3 at 200 cells. Records: `results/norman2019_fullsize/` (report.md, per-condition CSVs, config, train.log, metrics.jsonl, splits). `best.pt` (310 MB) is NOT in git (`*.pt`);
+it goes to a GitHub Release by hand; data fingerprint `2271e97ab3bf394e`.
+
+Test results (mean +/- SEM): all-67 PDS 0.818 vs Additive 0.817 (+0.002 [-0.055, +0.060]) and GraphRidge 0.717 (+0.101 [+0.047, +0.157]); weighted LFC r 0.612 vs 0.508 / 0.567; W1 top 0.302 vs 0.393 / 0.401; AUPRC 0.587 vs GraphRidge 0.590 (tie).
+`unseen_single` (16): LFC r (w) 0.461 vs TrainMean 0.440 / GraphRidge 0.421 (not distinguishable), top-20 LFC r 0.662 vs 0.510 / 0.546 (CI above 0, top-gene metric), DEG AUPRC 0.442 BELOW TrainMean 0.475 (-0.033 [-0.064, 0.000]),
+Sinkhorn skill -0.028. `combo_seen2` (24): Additive beats the model on LFC r (0.854 vs 0.775), AUPRC and PDS (0.978 vs 0.852); `gain_add` mean -0.402, **median -0.297**, 5/24 (21%) beat Additive: **the epistasis bar (median > 0, majority beat Additive) is NOT met**.
+`[no flow]` = ControlMean exactly (the whole shift is the flow field).
+
+Corrections to numbers that circulated before the files were read: the "PDS 0.825" and "Sinkhorn skill 0.232" are the best of 12 VALIDATION evaluations (both at flow step 1,000; 41 val perturbations), the test values are 0.818 / 0.171; "LFC r 0.662" is the top-20 LFC r
+(weighted LFC r is 0.461); "AUPRC 0.251" is the paired difference to the no-change baseline (AUPRC 0.191), the model's AUPRC is 0.442 and TrainMean beats it; baseline PDS is 0.817 (Additive) / 0.717 (GraphRidge), not ~0.40 / ~0.55. Training step numbers in the log
+are flow steps (checkpoint file names add the 3,000 VAE steps). One split, one training run, one seed: no estimate of training variance.
+
 ## Next steps
 
-1. Move the repo to the cloud GPU (Colab / Kaggle): fetch data with `scripts/fetch_*.py`, then `train.py --config configs/norman.yaml` at default size (the GPU path is untested: check bf16 / cuda first with a short run). Decide the checkpoint monitor (`val/flow_loss` is steadier than `val/pds`).
+1. DONE once (Colab T4, fp32, split seed 42): see 'Full-size Norman run'. Next: one training run per split (seeds 42-46) via `run_multisplit(..., predictors_factory=...)` to separate training noise from split noise, and bf16/fp16 on GPU.
 2. The bar on `combo_seen2`: `gain_add` median > 0 AND a majority of combos with `beats_add` = 1 (best baseline so far: median -0.17, fraction 0.37), with the mean reported alongside (a mean > 0 alone could hide a near-additive combo missed badly). On `unseen_single`: beat TrainMean / GraphRidge on the shift correlation (all ~0.42-0.43). Judge on several splits (one training run per split).
+2b. Overfitting: val flow loss is lowest at flow step 1,500 and rises afterwards (0.796 -> 0.929): try a smaller field / more dropout / lower flow_lr, and check whether `monitor: val/flow_loss` is the right selector (val PDS peaked at step 1,000).
 3. Port the model-side scratch checks (`dev_checks/check_model_units.py`) into `tests/` as pytest.
 4. Decide `EvalConfig` placement in the YAML schema.
 

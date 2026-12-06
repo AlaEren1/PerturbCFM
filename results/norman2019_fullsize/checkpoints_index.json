@@ -1,0 +1,24 @@
+{
+  "history": [
+    {
+      "step": 7000,
+      "file": "flow_step00007000.pt",
+      "metric": 0.8435535937547683
+    },
+    {
+      "step": 8000,
+      "file": "flow_step00008000.pt",
+      "metric": 0.8811201959848404
+    },
+    {
+      "step": 9000,
+      "file": "flow_step00009000.pt",
+      "metric": 0.9287062495946884
+    }
+  ],
+  "best": {
+    "step": 4500,
+    "file": "best.pt",
+    "metric": 0.795615154504776
+  }
+}
