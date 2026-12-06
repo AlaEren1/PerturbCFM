@@ -39,7 +39,7 @@ __all__ = ["default_baselines", "MultiSplitReport", "run_multisplit"]
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_METRICS = ("pearson_all", "lfc_spearman", "pds", "deg_auprc", "gain_add", "sinkhorn_skill")
+_DEFAULT_METRICS = ("pearson_all", "lfc_spearman", "pds", "deg_auprc", "gain_add", "beats_add", "sinkhorn_skill")
 
 
 def default_baselines(dm: PerturbSeqDataModule, pca_dims: Sequence[int] = (10,)) -> List[BasePerturbationBaseline]:

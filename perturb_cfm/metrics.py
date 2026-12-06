@@ -28,6 +28,10 @@ Conventions that make comparisons honest
   the combination (error = its sampling noise only). It is an UPPER BOUND, not an attainable target: the additive reference is
   built from noisy training singletons, and no predictor trained on those same singletons can remove that noise. Where it is ~0
   or negative the combination has no measurable room beyond additivity at this cell number.
+  ``gain_add`` is capped at 1 but unbounded below, so its MEAN over combinations is dominated by the few combinations where
+  additivity is nearly perfect (per-combination minima of -3 to -11 on Norman, medians well above the means). Read it together
+  with ``beats_add`` (1 if gain_add > 0 else 0): its mean over perturbations is the FRACTION of combinations a predictor
+  predicts better than the sum of singles, a robust summary that needs no extra aggregation code.
 """
 
 from __future__ import annotations
@@ -620,16 +624,18 @@ class PerturbationEvaluator:
         return self._additive_delta[key]
 
     def _epistasis_scores(self, s: ConditionSummary, delta_hat: np.ndarray, mask: np.ndarray) -> Dict[str, float]:
+        undefined = {"gain_add": float("nan"), "gain_add_ceiling": float("nan"), "beats_add": float("nan")}
         add = self._additive_for(s)
         if add is None:
-            return {"gain_add": float("nan"), "gain_add_ceiling": float("nan")}
+            return undefined
         sse_add = float(np.sum((add[mask] - s.delta[mask]) ** 2))
         if sse_add <= 0:
-            return {"gain_add": float("nan"), "gain_add_ceiling": float("nan")}
+            return undefined
         sse_pred = float(np.sum((delta_hat[mask] - s.delta[mask]) ** 2))
         # E||observed - true mean||^2 = sum of the sampling variances: what an oracle predictor still pays
         sse_oracle = float(np.sum(s.squared_error()[mask]))
-        return {"gain_add": 1.0 - sse_pred / sse_add, "gain_add_ceiling": 1.0 - sse_oracle / sse_add}
+        gain = 1.0 - sse_pred / sse_add
+        return {"gain_add": gain, "gain_add_ceiling": 1.0 - sse_oracle / sse_add, "beats_add": float(gain > 0)}
 
     def _progress(self, name: str, done: int, total: int, started: float) -> None:
         every = self.cfg.progress_every

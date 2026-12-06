@@ -20,6 +20,8 @@ Reading the tables
   than additivity. Defined only for combinations whose every target has a training singleton (``combo_seen2``), so it is "—" in the
   other blocks and the "all" block shows combo_seen2 only (``n=`` marks it). Additive scores exactly 0. ``gain_add_ceiling`` (in the
   per-condition CSVs) is the score of an oracle that knows the true mean shift: an UPPER BOUND (the additive reference itself carries the noise of its singletons).
+  The mean of ``Gain vs Additive`` is capped at 1 but unbounded below, so a few combinations where additivity is nearly perfect can dominate it: read it
+  next to ``Beats Additive`` = the FRACTION of combinations predicted better than the sum of singles (0 for Additive itself, which never beats itself).
 * Tier 3 (S_eps skill, W1, Fano) uses at most ``--tier3-max-cells`` cells per side, a seeded subsample identical for every predictor.
   Those numbers depend on that cap (finite-sample bias), so compare them only across runs with the same value (it is in info.json).
 * ``test`` is the default. ``val`` was used for checkpoint selection and the GraphRidge penalty, so its numbers are
@@ -79,6 +81,7 @@ def display_metrics(top_k: int) -> List[Tuple[str, str]]:
         (f"jaccard_top{top_k}", f"Jaccard@{top_k} ↑"),
         ("pds", "PDS ↑"),
         ("gain_add", "Gain vs Additive ↑"),
+        ("beats_add", "Beats Additive ↑"),
         ("sinkhorn_skill", "S_ε skill ↑"),
         ("w1_top", "W1 top ↓"),
         ("fano_err", "Fano err ↓"),
@@ -168,7 +171,7 @@ def header_lines(info: Dict[str, Any]) -> List[str]:
         f"checkpoint: {info['checkpoint']} (phase {info['phase']}, step {info['step']}) | weights: {info['weights']} | split: {info['split']}",
         f"target genes excluded from gene-wise metrics: {info['exclude_targets']} | tau0^2 = {info['tau0_sq']:.4g} | guidance weight: {info['guidance']} | solver: {info['solver']} | NB draws per cell: {info['n_count_samples']}",
         f"perturbations per subgroup ({info['split']}): {info['n_per_subgroup']} | Tier 3 cells per side (cap): {info['tier3_max_cells']}",
-        "Gain vs Additive is defined only for combinations with every target seen as a training singleton (combo_seen2); '—' elsewhere by design.",
+        "Gain vs Additive / Beats Additive: only for combinations with every target seen as a training singleton (combo_seen2); '—' elsewhere by design. Read the mean gain next to the fraction that beats Additive.",
         "Cells = mean ± SEM over perturbations (contexts averaged first); * = best competitor per column; no multiple-comparison correction.",
     ]
     return lines

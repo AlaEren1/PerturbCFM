@@ -86,6 +86,8 @@ def test_gain_add_is_zero_for_additive_one_for_the_data_and_negative_for_a_worse
     add = true + rng.normal(0, 0.3, 300)  # the sum of singles misses part of the truth (= epistasis + noise in the singles)
     ev = _bare_evaluator(add)
     assert ev._epistasis_scores(s, add, mask)["gain_add"] == pytest.approx(0.0, abs=1e-12)  # Additive scores exactly 0
+    assert ev._epistasis_scores(s, add, mask)["beats_add"] == 0.0  # ... and never "beats" itself (strictly better only)
+    assert ev._epistasis_scores(s, true, mask)["beats_add"] == 1.0 and ev._epistasis_scores(s, np.zeros(300), mask)["beats_add"] == 0.0
     assert ev._epistasis_scores(s, s.delta, mask)["gain_add"] == pytest.approx(1.0)
     assert ev._epistasis_scores(s, true, mask)["gain_add"] > 0.5  # knows the true mean shift: beats additivity
     assert ev._epistasis_scores(s, np.zeros(300), mask)["gain_add"] < 0.0  # "no change" is worse than the sum of singles
@@ -99,9 +101,9 @@ def test_gain_add_is_nan_without_a_full_additive_reference_or_with_a_perfect_one
     s, true = make_condition(rng, g=100)
     mask = np.ones(100, dtype=bool)
     out = _bare_evaluator(None)._epistasis_scores(s, true, mask)
-    assert np.isnan(out["gain_add"]) and np.isnan(out["gain_add_ceiling"])
+    assert np.isnan(out["gain_add"]) and np.isnan(out["gain_add_ceiling"]) and np.isnan(out["beats_add"])
     out = _bare_evaluator(s.delta.copy())._epistasis_scores(s, true, mask)  # SSE(additive) = 0: ratio undefined
-    assert np.isnan(out["gain_add"])
+    assert np.isnan(out["gain_add"]) and np.isnan(out["beats_add"])
 
 
 def test_gain_add_ignores_masked_target_genes():
@@ -132,10 +134,12 @@ def test_gain_add_is_defined_exactly_for_fully_covered_combinations(suite_report
     assert add.loc[covered, "gain_add"].notna().all()
     assert add.loc[~covered, "gain_add"].isna().all()  # unseen_single, combo_seen0 / 1: reference is not additivity
     assert np.allclose(add.loc[covered, "gain_add"], 0.0, atol=1e-12)  # Additive scores exactly 0
+    assert (add.loc[covered, "beats_add"] == 0.0).all() and add.loc[~covered, "beats_add"].isna().all()
     for name in ("ControlMean", "TrainMean", "GraphRidge"):
         df = suite_report.results[name].per_condition
         assert df.loc[covered, "gain_add"].notna().all() and df.loc[~covered, "gain_add"].isna().all()
         assert (df.loc[covered, "gain_add_ceiling"] <= 1.0).all()
+        assert (df.loc[covered, "beats_add"] == (df.loc[covered, "gain_add"] > 0).astype(float)).all()
     assert "gain_add" not in suite_report.results["NoiseCeiling(split-half)"].per_condition.columns  # error-type: no half-sample ceiling
     ceiling = suite_report.results["ControlMean"].per_condition.loc[covered, "gain_add_ceiling"].to_numpy()
     assert np.allclose(ceiling, suite_report.results["Additive"].per_condition.loc[covered, "gain_add_ceiling"].to_numpy())  # predictor-independent

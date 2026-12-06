@@ -148,7 +148,7 @@ perturbation-specific information (averaged over a context); summaries and boots
 by `evaluate.py`. **Gain over additive** (`gain_add`) asks the epistasis question directly: is the prediction closer to the observed shift of a combination than the plain sum of its two training singletons?
 It is 0 for `Additive` by construction and positive only when a predictor beats additivity. It is defined only where every target has a training singleton (`combo_seen2`) and is reported as "—" elsewhere:
 with a missing single, the additive reference is not additivity, so a "gain" there would measure knowledge of an unseen gene, not epistasis. A Pearson correlation between (prediction − additive) and (observed − additive)
-was rejected on purpose, because both sides share the −additive term and a "no change" predictor scores well on buffering combinations. `gain_add_ceiling` (per-condition CSVs) is the score of an oracle that
+was rejected on purpose, because both sides share the −additive term and a "no change" predictor scores well on buffering combinations. Because its mean is capped at 1 but unbounded below (a few near-additive combinations dominate it), it is reported with `beats_add`, the fraction of combinations predicted better than the sum of singles. `gain_add_ceiling` (per-condition CSVs) is the score of an oracle that
 knows the true mean shift: an *upper bound*, not a target, because the additive reference is built from noisy singletons that no predictor trained on them can denoise.
 
 **Tier 3 cost and its cap.** Sinkhorn is O(n²) in cells per side, so Tier 3 uses a seeded subsample of at most `tier3_max_cells` (default 200; `evaluate.py --tier3-max-cells`) cells per side, with identical rows for every predictor.
@@ -268,16 +268,17 @@ metrics that do not depend on the noise estimate:
 **Five random splits (seeds 42 to 46; baselines only, mean ± SD over splits of the per-split subgroup mean).** Test sets hold 65 to 81 perturbations; `unseen_single` is 16 in every split, but `combo_seen0` ranges from 1 to 8
 (read it as anecdote). The SD is descriptive, not a confidence interval (test sets overlap); the paired differences below cancel most of the split-to-split variation.
 
-| predictor | Pearson, all | Pearson, `unseen_single` | Pearson, `combo_seen2` | PDS, `unseen_single` | Gain vs Additive, `combo_seen2` |
-|---|---|---|---|---|---|
-| TrainMean | 0.524 ± 0.023 | 0.430 ± 0.060 | 0.607 ± 0.038 | 0.751 ± 0.034 | −1.500 ± 0.175 |
-| Additive | 0.565 ± 0.035 | 0 (no information) | 0.871 ± 0.011 | 0.751 ± 0.027 | 0 (by definition) |
-| GraphRidge | 0.586 ± 0.012 | 0.414 ± 0.067 | 0.729 ± 0.022 | 0.777 ± 0.039 | −0.799 ± 0.204 |
-| GraphRidge + PCA10 | 0.629 ± 0.013 | 0.419 ± 0.070 | 0.795 ± 0.020 | 0.781 ± 0.036 | −0.346 ± 0.048 |
-| split-half noise ceiling | 0.849 ± 0.020 | 0.786 ± 0.035 | 0.874 ± 0.016 | 1.000 | n/a |
+| predictor | Pearson, all | Pearson, `unseen_single` | Pearson, `combo_seen2` | PDS, `unseen_single` | Gain vs Additive, `combo_seen2`: mean | median | fraction of combos beating Additive |
+|---|---|---|---|---|---|---|---|
+| TrainMean | 0.524 ± 0.023 | 0.430 ± 0.060 | 0.607 ± 0.038 | 0.751 ± 0.034 | −1.500 ± 0.175 | −1.22 | 0.16 |
+| Additive | 0.565 ± 0.035 | 0 (no information) | 0.871 ± 0.011 | 0.751 ± 0.027 | 0 (by definition) | 0 | 0 (never beats itself) |
+| GraphRidge | 0.586 ± 0.012 | 0.414 ± 0.067 | 0.729 ± 0.022 | 0.777 ± 0.039 | −0.799 ± 0.204 | −0.46 | 0.25 |
+| GraphRidge + PCA10 | 0.629 ± 0.013 | 0.419 ± 0.070 | 0.795 ± 0.020 | 0.781 ± 0.036 | −0.346 ± 0.048 | −0.17 | 0.37 |
+| split-half noise ceiling | 0.849 ± 0.020 | 0.786 ± 0.035 | 0.874 ± 0.016 | 1.000 | n/a | n/a | n/a |
 
 * **The seed-42 picture holds on every split.** GraphRidge + PCA10 beats TrainMean on Pearson (all) in 5 of 5 splits (+0.105 ± 0.029), but on `unseen_single` it does not (−0.011 ± 0.013, better in 1 of 5): the prior graph does not help a linear model predict the *shift* of an unseen gene. Its only gain there is discrimination: PDS +0.030 ± 0.022 over TrainMean (better in 5 of 5; the PDS null is about 0.75).
-* **Nothing beats additivity on seen combinations.** `gain_add` on `combo_seen2` is negative for every baseline in every split (best: GraphRidge + PCA10, −0.346 ± 0.048). The oracle upper bound is about 0.73 to 0.79 per split, so there is measurable room beyond the sum of singles (part of it is the noise in the singletons themselves, which no predictor can remove). This is the bar a trained model has to clear on seen combinations.
+* **No baseline beats additivity on average on seen combinations, but the mean overstates it.** `gain_add` on `combo_seen2` has a negative mean for every baseline in every split (best: GraphRidge + PCA10, −0.346 ± 0.048), but it is capped at 1 and unbounded below, so a few combinations where additivity is nearly perfect dominate the mean (per-combination minima −3 to −11). The median is less extreme (PCA10 −0.17, GraphRidge −0.46) and GraphRidge + PCA10 *is* closer to the data than the sum of singles for 37% of combinations (46 of 124, pooled over the five splits, whose test sets overlap, so these are not 124 independent combinations). The median and the fraction beating Additive (`beats_add`) are the numbers to track next to the mean; the median and pooled counts above were computed from the per-condition CSVs, the fraction is now a metric of `evaluate.py`.
+* The oracle upper bound on `gain_add` is about 0.73 to 0.79 per split, so there is measurable room beyond the sum of singles (part of it is the noise in the singletons themselves, which a model trained on them can only partly remove). A trained model should be judged on the median and on the fraction of combinations it predicts better than additivity, not on the mean alone.
 * The Sinkhorn-based `sinkhorn_skill` (200 cells per side) ranks the predictors like the shift metrics (Additive 0.345 on `combo_seen2`, GraphRidge + PCA10 0.308); read it only against runs with the same cell cap.
 
 The step that matters next is training the model on this data and comparing it with these baselines (a model that cannot beat Additive on seen combinations and TrainMean on unseen genes has not earned its complexity).

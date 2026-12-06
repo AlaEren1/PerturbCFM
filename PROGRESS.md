@@ -142,14 +142,15 @@ Full baseline benchmark with Tier 3 on, one Norman split: **84 s** (before: > 13
 
 **`gain_add` (epistasis).** 1 - SSE(pred, obs) / SSE(additive, obs), non-target genes, defined only when EVERY target has a training singleton (= `combo_seen2`), NaN elsewhere; Additive = 0 exactly.
 Rejected on purpose: Pearson(pred - add, obs - add) (both sides share -add; a "no change" predictor scores well on buffering combinations). `gain_add_ceiling` = oracle that knows the true mean shift = an UPPER BOUND
-(the additive reference carries the noise of its own singletons). No half-sample ceiling (error-type column, like `ns_*`). Shown in `evaluate.py` as "Gain vs Additive"; the "all" block is combo_seen2 only (marked `n=`).
+(the additive reference carries the noise of its own singletons, which a model trained on them can only partly remove). The MEAN of `gain_add` is capped at 1 but unbounded below and is dominated by combos where
+additivity is near-perfect (per-combo minima -3 to -11): `beats_add` (1 if gain_add > 0) was added so its mean = the fraction of combos that beat Additive; report mean, median and that fraction together. No half-sample ceiling (error-type column, like `ns_*`). Shown in `evaluate.py` as "Gain vs Additive"; the "all" block is combo_seen2 only (marked `n=`).
 
 **Multi-split (`perturb_cfm/multisplit.py`, `scripts/run_multisplit_baselines.py`).** Varies only `data.split.seed` (experiment seed fixed), frees the data between splits, aggregates mean +/- SD of the per-split
 subgroup means, `n_per_split`, paired per-split differences. The SD is descriptive (overlapping test sets). A checkpoint is bound to one split by the data fingerprint, so the model needs one training run per split
 (`predictors_factory`). Output of the first real run: `runs/norman2019_multisplit/` (5 splits, seeds 42-46, ~6 min total with Tier 3 on).
 
 **Findings, Norman baselines over 5 splits (not a model result):** GraphRidge+PCA10 beats TrainMean on Pearson(all) in 5/5 splits (+0.105 +/- 0.029) but NOT on `unseen_single` (-0.011 +/- 0.013, better in 1/5);
-its only edge there is PDS (+0.030 +/- 0.022, 5/5; null ~0.75). `gain_add` on combo_seen2 is negative for every baseline in every split (best GraphRidge+PCA10 -0.346 +/- 0.048; oracle bound 0.73-0.79).
+its only edge there is PDS (+0.030 +/- 0.022, 5/5; null ~0.75). `gain_add` on combo_seen2 has a negative MEAN for every baseline in every split (best GraphRidge+PCA10 -0.346 +/- 0.048; oracle bound 0.73-0.79), but the MEDIAN is less extreme (PCA10 -0.17, GraphRidge -0.46) and PCA10 beats Additive on 37% of combos (46/124 pooled, overlapping test sets; GraphRidge 25%, TrainMean 16%, ControlMean 9%): "no baseline beats additivity" would be too strong, "none beats it on average" is right.
 `combo_seen0` has 1-8 test perturbations per split: anecdote only. Seed-42 numbers (0.519 / 0.525 / 0.595 / 0.635) are reproduced exactly.
 
 **Pilot (`configs/pilot.yaml`; data block identical to `norman.yaml`).** Real Norman counts, latent 32, vector field 128 x 3, 600 VAE + 300 flow steps, midpoint ODE (10 steps), EMA 0.99. Measured on this CPU:
@@ -161,7 +162,7 @@ on `unseen_single` and below Additive on `combo_seen2` (gain_add -1.32), as expe
 ## Next steps
 
 1. Move the repo to the cloud GPU (Colab / Kaggle): fetch data with `scripts/fetch_*.py`, then `train.py --config configs/norman.yaml` at default size (the GPU path is untested: check bf16 / cuda first with a short run). Decide the checkpoint monitor (`val/flow_loss` is steadier than `val/pds`).
-2. The model must beat Additive on `combo_seen2` (`gain_add` > 0) and TrainMean / GraphRidge on `unseen_single`, on several splits (one training run per split).
+2. The bar on `combo_seen2`: `gain_add` median > 0 AND a majority of combos with `beats_add` = 1 (best baseline so far: median -0.17, fraction 0.37), with the mean reported alongside (a mean > 0 alone could hide a near-additive combo missed badly). On `unseen_single`: beat TrainMean / GraphRidge on the shift correlation (all ~0.42-0.43). Judge on several splits (one training run per split).
 3. Port the model-side scratch checks (`dev_checks/check_model_units.py`) into `tests/` as pytest.
 4. Decide `EvalConfig` placement in the YAML schema.
 
