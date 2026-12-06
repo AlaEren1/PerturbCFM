@@ -20,6 +20,14 @@ Conventions that make comparisons honest
   expression is the easiest thing to predict and dominates correlations and PDS.
 * Conditions of one perturbation seen in several contexts are averaged first; summaries and bootstrap intervals
   treat PERTURBATIONS as the unit.
+* ``gain_add`` (epistasis): 1 - SSE(prediction, observed) / SSE(additive, observed) over the non-target genes, for combinations
+  whose EVERY target has a training singleton (``combo_seen2``); undefined (NaN) elsewhere, because with a missing single the
+  additive reference is not additivity. Additive scores exactly 0; positive = closer to the data than the sum of the singles.
+  Do NOT replace it by Pearson(pred - add, obs - add): both sides share the -add term, so a predictor that returns "no change"
+  scores well on buffering combinations. ``gain_add_ceiling`` is the same score of an oracle that knows the true mean shift of
+  the combination (error = its sampling noise only). It is an UPPER BOUND, not an attainable target: the additive reference is
+  built from noisy training singletons, and no predictor trained on those same singletons can remove that noise. Where it is ~0
+  or negative the combination has no measurable room beyond additivity at this cell number.
 """
 
 from __future__ import annotations
@@ -29,6 +37,7 @@ import dataclasses
 import json
 import logging
 import math
+import time
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -84,7 +93,9 @@ class EvalConfig:
     variance_floor: Optional[float] = None  # tau_0^2; None -> estimated from TRAIN conditions
     floor_quantile: float = 0.25  # quantile of the pooled train squared errors used as the floor
     tier3: bool = True
-    max_cells: int = 500  # cells per side for Tier 3 (and the control subsample every predictor sees)
+    max_cells: int = 500  # control cells per condition every predictor sees (sets the Tier 1-2 shifts; do not lower casually)
+    tier3_max_cells: int = 200  # cells per side in Tier 3 only: seeded subsample, identical for every predictor (Sinkhorn is O(n^2) and its log-domain fallback is slow)
+    progress_every: int = 10  # log "k/N conditions" every this many conditions (INFO); 0 = silent
     n_pca: int = 30
     pca_cells: int = 5000  # train cells used to fit the PCA
     sinkhorn_reg: float = 0.05  # epsilon relative to the mean squared distance inside the observed cloud
@@ -95,6 +106,8 @@ class EvalConfig:
     def __post_init__(self) -> None:
         if not 0 < self.fdr < 1 or self.max_cells < 10 or self.sinkhorn_reg <= 0 or not 0 <= self.floor_quantile < 1:
             raise ValueError("invalid EvalConfig")
+        if self.tier3_max_cells < 10 or self.progress_every < 0:
+            raise ValueError("invalid EvalConfig: tier3_max_cells must be >= 10 and progress_every >= 0")
 
 
 def tier1_reliability_note(train: Sequence[ConditionSummary], tau0_sq: Optional[float], low_mean: float = 0.01, max_low_fraction: float = 0.5, min_tau0_sq: float = 1e-6) -> Optional[str]:
@@ -116,6 +129,8 @@ def tier1_reliability_note(train: Sequence[ConditionSummary], tau0_sq: Optional[
         )
     return None
 
+
+_SINKHORN_ACCEPT = 1e-3  # relative marginal error (to 1/n) below which a Sinkhorn plan is accepted without a retry
 
 _MIN_METRICS = ("ns_rmse", "sinkhorn", "w1_top", "w2_top", "fano_err")
 
@@ -302,12 +317,13 @@ class PIEEvaluator:
 class ObservedReference:
     """Predictor-independent quantities of one observed condition (computed once, shared by all predictors)."""
 
-    cells: np.ndarray  # (<= max_cells, G) observed log-normalised cells
+    cells: np.ndarray  # (<= tier3_max_cells, G) observed log-normalised cells
     proj: np.ndarray  # PCA projection of ``cells``
     eps: float
     f_yy: float  # entropic OT cost of the observed cloud with itself
     gene_cols: np.ndarray  # genes for the gene-wise W1/W2 (top observed |z|)
     control_scores: Dict[str, float]  # the same metrics for the "no change" cloud
+    sub_seed: Tuple[int, ...] = (0,)  # seeds the predicted-cloud subsample, so every predictor is cut with the same row indices
 
 
 class OptimalTransportMetrics:
@@ -345,18 +361,24 @@ class OptimalTransportMetrics:
         n, m = x.shape[0], y.shape[0]
         a, b = np.full(n, 1.0 / n), np.full(m, 1.0 / m)
         cost = ot.dist(x, y)
+        scale = min(a[0], b[0])
         plan, err = None, np.inf
         for method in ("sinkhorn", "sinkhorn_log"):  # scaling form is ~50x faster; log-domain is the safe fallback
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 cand = ot.sinkhorn(a, b, cost, eps, method=method, numItermax=2000, stopThr=1e-7)
-            if np.isfinite(cand).all():
-                plan, err = cand, max(np.abs(cand.sum(1) - a).max(), np.abs(cand.sum(0) - b).max())
-                if err <= 1e-4 * min(a[0], b[0]):  # measured: stopThr 1e-7 -> ~1e-5 relative marginal error, ~1e-6 cost error
-                    break
+            if not np.isfinite(cand).all():
+                continue
+            cand_err = max(np.abs(cand.sum(1) - a).max(), np.abs(cand.sum(0) - b).max())
+            if cand_err < err:  # keep the better plan; a worse retry must never replace a good one
+                plan, err = cand, cand_err
+            # Stop at the tolerance this method reports as "approximate" anyway. The old 1e-4 bar sent plans with a
+            # 2e-4 marginal error into a 30 s log-domain run (n=500) that ended at the SAME error (measured on Norman).
+            if err <= _SINKHORN_ACCEPT * scale:
+                break
         if plan is None:
             raise FloatingPointError("Sinkhorn produced non-finite values; increase `sinkhorn_reg`")
-        if err > 1e-3 * min(a[0], b[0]):
+        if err > _SINKHORN_ACCEPT * scale:
             logger.warning("Sinkhorn marginal error %.2e (eps=%.3g): result is approximate", err, eps)
         with np.errstate(divide="ignore", invalid="ignore"):
             plogp = np.where(plan > 0, plan * np.log(plan), 0.0).sum()
@@ -413,12 +435,16 @@ class OptimalTransportMetrics:
 
     # ---- one condition ---------------------------------------------------------------------
     def _cloud_scores(self, cloud: np.ndarray, ref: ObservedReference, gene_mask: np.ndarray) -> Dict[str, float]:
-        cloud = cloud[: self.max_cells]
+        if cloud.shape[0] > self.max_cells:
+            # Seeded by the CONDITION, not by the predictor: every predictor (same cloud length) keeps the same rows, so
+            # rows stay paired. The first max_cells rows would be batch-biased, the control subsample is in file order.
+            keep = np.random.default_rng(ref.sub_seed).permutation(cloud.shape[0])[: self.max_cells]
+            cloud = cloud[keep]
         s = self.sinkhorn_divergence(self.project(cloud), ref.proj, ref.eps, ref.f_yy)
         w1, w2 = self.gene_wasserstein(cloud, ref.cells, ref.gene_cols)
         return {"sinkhorn": s, "w1_top": w1, "w2_top": w2, "fano_err": self.fano_error(cloud, ref.cells, np.flatnonzero(gene_mask))}
 
-    def reference(self, obs_cells: np.ndarray, ctrl_cells: np.ndarray, gene_mask: np.ndarray, z_abs: np.ndarray, rng: np.random.Generator) -> ObservedReference:
+    def reference(self, obs_cells: np.ndarray, ctrl_cells: np.ndarray, gene_mask: np.ndarray, z_abs: np.ndarray, rng: np.random.Generator, sub_seed: Tuple[int, ...] = (0,)) -> ObservedReference:
         if obs_cells.shape[0] > self.max_cells:
             obs_cells = obs_cells[rng.choice(obs_cells.shape[0], self.max_cells, replace=False)]
         proj = self.project(obs_cells)
@@ -426,7 +452,7 @@ class OptimalTransportMetrics:
         eps = self.reg * float(cost.mean())
         order = np.flatnonzero(gene_mask)
         gene_cols = order[np.argsort(-z_abs[order], kind="stable")[: self.top_w_genes]]
-        ref = ObservedReference(obs_cells, proj, eps, self.self_entropic_cost(proj, eps), gene_cols, {})
+        ref = ObservedReference(obs_cells, proj, eps, self.self_entropic_cost(proj, eps), gene_cols, {}, sub_seed)
         ref.control_scores = self._cloud_scores(ctrl_cells, ref, gene_mask)
         return ref
 
@@ -503,7 +529,7 @@ class PerturbationEvaluator:
     DEG calls are computed once and reused for every predictor, so predictors are scored on identical inputs.
     """
 
-    def __init__(self, datamodule: Any, split: str = "test", cfg: Optional[EvalConfig] = None) -> None:
+    def __init__(self, datamodule: Any, split: str = "test", cfg: Optional[EvalConfig] = None, additive: Optional[AdditiveGeneBaseline] = None) -> None:
         if split == "train":
             logger.warning("Evaluating on the TRAIN split measures fit, not generalisation.")
         self.dm, self.split, self.cfg = datamodule, split, cfg or EvalConfig()
@@ -519,11 +545,13 @@ class PerturbationEvaluator:
         if self.tier1_warning:
             logger.warning("TIER-1 RELIABILITY: %s", self.tier1_warning)
         self.pie = PIEEvaluator(c.fdr, c.top_k, c.seed)
-        self.ot = OptimalTransportMetrics(c.n_pca, c.sinkhorn_reg, c.max_cells, c.top_w_genes, c.fano_min_mean, c.seed)
+        self.ot = OptimalTransportMetrics(c.n_pca, c.sinkhorn_reg, c.tier3_max_cells, c.top_w_genes, c.fano_min_mean, c.seed)
         if c.tier3:
             rng = np.random.default_rng([c.seed, 7])
             take = rng.permutation(len(train_ds))[: c.pca_cells]
             self.ot.fit(train_ds.get_cells(np.sort(take))["lognorm"].numpy())
+        self.additive = additive  # FITTED AdditiveGeneBaseline: enables gain_add; None -> the column is simply absent
+        self._additive_delta: Dict[Tuple[int, int], Optional[np.ndarray]] = {}
         self._ctrl: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
         self._static: Dict[Tuple[int, int], Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         self._refs: Dict[Tuple[int, int], ObservedReference] = {}
@@ -570,11 +598,43 @@ class PerturbationEvaluator:
             if ref is None:
                 obs = self._observed_cells(s) if obs_cells is None else obs_cells
                 rng = np.random.default_rng([self.cfg.seed, 13, s.context, s.pert_id])
-                ref = self.ot.reference(obs, self.controls(s.context)[0], mask, np.abs(s.delta) / sigma, rng)
+                ref = self.ot.reference(obs, self.controls(s.context)[0], mask, np.abs(s.delta) / sigma, rng, (self.cfg.seed, 19, s.context, s.pert_id))
                 if ref_cache:
                     self._refs[key] = ref
             out.update(self.ot.score(pred.cells, ref, mask))
         return out
+
+    # ---- epistasis: gain over the additive reference --------------------------------------------
+    def _additive_for(self, s: ConditionSummary) -> Optional[np.ndarray]:
+        """Sum of the training singletons of a combination, or ``None`` unless EVERY target has one (and there are >= 2 targets)."""
+        key = (s.context, s.pert_id)
+        if key not in self._additive_delta:
+            ref = None
+            if self.additive is not None and s.n_targets >= 2:
+                lognorm, libsize = self.controls(s.context)
+                request = PredictionRequest.from_summary(s, lognorm, libsize, need_cells=False)
+                known, total = self.additive.coverage(request)
+                if known == total:
+                    ref = self.additive.predict(request).delta
+            self._additive_delta[key] = ref
+        return self._additive_delta[key]
+
+    def _epistasis_scores(self, s: ConditionSummary, delta_hat: np.ndarray, mask: np.ndarray) -> Dict[str, float]:
+        add = self._additive_for(s)
+        if add is None:
+            return {"gain_add": float("nan"), "gain_add_ceiling": float("nan")}
+        sse_add = float(np.sum((add[mask] - s.delta[mask]) ** 2))
+        if sse_add <= 0:
+            return {"gain_add": float("nan"), "gain_add_ceiling": float("nan")}
+        sse_pred = float(np.sum((delta_hat[mask] - s.delta[mask]) ** 2))
+        # E||observed - true mean||^2 = sum of the sampling variances: what an oracle predictor still pays
+        sse_oracle = float(np.sum(s.squared_error()[mask]))
+        return {"gain_add": 1.0 - sse_pred / sse_add, "gain_add_ceiling": 1.0 - sse_oracle / sse_add}
+
+    def _progress(self, name: str, done: int, total: int, started: float) -> None:
+        every = self.cfg.progress_every
+        if every and (done % every == 0 or done == total):
+            logger.info("[%s] %d/%d conditions scored (%.0f s)", name, done, total, time.perf_counter() - started)
 
     def _finish(self, name: str, rows: List[Dict[str, Any]], dhat: List[np.ndarray], dtrue: List[np.ndarray], summaries: Sequence[ConditionSummary], statics: Sequence[Tuple]) -> EvaluationResult:
         df = pd.DataFrame(rows)
@@ -596,6 +656,8 @@ class PerturbationEvaluator:
             "n_train_conditions": len(self.train_summaries),
             "synthetic_data": bool(getattr(self.dm, "is_synthetic", False)),
             "eval_config": dataclasses.asdict(self.cfg),
+            "tier3_max_cells": self.cfg.tier3_max_cells if self.cfg.tier3 else None,  # cells per side behind sinkhorn / w1 / fano (their bias depends on it)
+            "gain_add_defined": self.additive is not None,
         }
         return EvaluationResult(name, self.split, df, meta)
 
@@ -609,15 +671,21 @@ class PerturbationEvaluator:
         }
 
     def evaluate(self, predictor: Predictor, name: Optional[str] = None) -> EvaluationResult:
+        label = name or getattr(predictor, "name", type(predictor).__name__)
         rows, dhat, dtrue, statics = [], [], [], []
-        for s in self.summaries:
+        started = time.perf_counter()
+        for i, s in enumerate(self.summaries, 1):
             pred = predictor.predict(self.request(s))
             static = self._static_for(s)
-            rows.append({**self._row(s), **self._score_condition(s, pred, static)})
+            row = {**self._row(s), **self._score_condition(s, pred, static)}
+            if self.additive is not None:
+                row.update(self._epistasis_scores(s, pred.delta, static[1]))
+            rows.append(row)
             dhat.append(pred.delta)
             dtrue.append(s.delta)
             statics.append(static)
-        return self._finish(name or getattr(predictor, "name", type(predictor).__name__), rows, dhat, dtrue, self.summaries, statics)
+            self._progress(label, i, len(self.summaries), started)
+        return self._finish(label, rows, dhat, dtrue, self.summaries, statics)
 
     def noise_ceiling(self) -> EvaluationResult:
         """Split-half reliability: predict the shift from a random half A of the observed cells and score it against
@@ -804,7 +872,8 @@ class PerturbationBenchmarkSuite:
     def run(self, predictors: Optional[Mapping[str, Predictor]] = None, split: str = "test", noise_ceiling: bool = True) -> BenchmarkReport:
         if not self._fitted:
             self.fit_baselines()
-        evaluator = PerturbationEvaluator(self.dm, split, self.cfg)
+        additive = next((b for b in self.baselines if isinstance(b, AdditiveGeneBaseline)), None)
+        evaluator = PerturbationEvaluator(self.dm, split, self.cfg, additive=additive)
         results: Dict[str, EvaluationResult] = {}
         for b in self.baselines:
             results[b.name] = evaluator.evaluate(b)

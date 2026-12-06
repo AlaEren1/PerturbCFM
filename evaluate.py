@@ -16,6 +16,12 @@ Reading the tables
 * Paired differences are PerturbCFM minus a comparator, oriented so that POSITIVE = PerturbCFM better, with a 95%
   percentile bootstrap over perturbations. No multiple-comparison correction and no significance stars: with the
   handful of perturbations typical for one OOD subgroup, intervals are wide and that is the honest message.
+* ``Gain vs Additive`` = 1 - SSE(prediction) / SSE(sum of the training singletons) over non-target genes: positive = closer to the data
+  than additivity. Defined only for combinations whose every target has a training singleton (``combo_seen2``), so it is "—" in the
+  other blocks and the "all" block shows combo_seen2 only (``n=`` marks it). Additive scores exactly 0. ``gain_add_ceiling`` (in the
+  per-condition CSVs) is the score of an oracle that knows the true mean shift: an UPPER BOUND (the additive reference itself carries the noise of its singletons).
+* Tier 3 (S_eps skill, W1, Fano) uses at most ``--tier3-max-cells`` cells per side, a seeded subsample identical for every predictor.
+  Those numbers depend on that cap (finite-sample bias), so compare them only across runs with the same value (it is in info.json).
 * ``test`` is the default. ``val`` was used for checkpoint selection and the GraphRidge penalty, so its numbers are
   optimistic. The split-half ceiling is only meaningful for correlation / rank metrics (see metrics.py).
 """
@@ -34,6 +40,7 @@ import numpy as np
 import pandas as pd
 import torch
 
+from perturb_cfm.utils import get_logger
 from perturb_cfm.metrics import BenchmarkReport, EvalConfig, PerturbationBenchmarkSuite, PerturbCFMPredictor, metric_direction
 from train import DataMismatchError, load_trained_model, resolve_checkpoint
 
@@ -71,6 +78,7 @@ def display_metrics(top_k: int) -> List[Tuple[str, str]]:
         ("deg_auprc", "DEG AUPRC ↑"),
         (f"jaccard_top{top_k}", f"Jaccard@{top_k} ↑"),
         ("pds", "PDS ↑"),
+        ("gain_add", "Gain vs Additive ↑"),
         ("sinkhorn_skill", "S_ε skill ↑"),
         ("w1_top", "W1 top ↓"),
         ("fano_err", "Fano err ↓"),
@@ -159,7 +167,8 @@ def header_lines(info: Dict[str, Any]) -> List[str]:
     lines += [
         f"checkpoint: {info['checkpoint']} (phase {info['phase']}, step {info['step']}) | weights: {info['weights']} | split: {info['split']}",
         f"target genes excluded from gene-wise metrics: {info['exclude_targets']} | tau0^2 = {info['tau0_sq']:.4g} | guidance weight: {info['guidance']} | solver: {info['solver']} | NB draws per cell: {info['n_count_samples']}",
-        f"perturbations per subgroup ({info['split']}): {info['n_per_subgroup']}",
+        f"perturbations per subgroup ({info['split']}): {info['n_per_subgroup']} | Tier 3 cells per side (cap): {info['tier3_max_cells']}",
+        "Gain vs Additive is defined only for combinations with every target seen as a training singleton (combo_seen2); '—' elsewhere by design.",
         "Cells = mean ± SEM over perturbations (contexts averaged first); * = best competitor per column; no multiple-comparison correction.",
     ]
     return lines
@@ -245,7 +254,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--device", default="auto")
     p.add_argument("--guidance-weight", type=float, default=None, help="CFG weight (default: the stored config's cfg.guidance_weight)")
     p.add_argument("--n-count-samples", type=int, default=4, help="NB count draws per control cell for pseudobulk shifts")
-    p.add_argument("--max-cells", type=int, default=500, help="control cells per condition (and cells per side in Tier 3)")
+    p.add_argument("--max-cells", type=int, default=500, help="control cells per condition every predictor sees (Tier 1-2 shifts)")
+    p.add_argument("--tier3-max-cells", type=int, default=200, help="cells per side in Tier 3 (seeded subsample, same for all predictors); lower = faster, more finite-sample bias")
     p.add_argument("--no-tier3", action="store_true", help="skip the distributional (Sinkhorn / W1 / Fano) metrics")
     p.add_argument("--include-targets", action="store_true", help="do NOT exclude the perturbed genes from gene-wise metrics")
     p.add_argument("--n-boot", type=int, default=2000)
@@ -259,6 +269,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     with contextlib.suppress(AttributeError, ValueError):
         sys.stdout.reconfigure(errors="replace")  # never crash on an unencodable character in the console
+    get_logger("perturb_cfm")  # INFO handler: shows the per-predictor progress counter
     ckpt = resolve_checkpoint(args.checkpoint, args.run_dir, args.which)
     try:
         run = load_trained_model(ckpt, overrides=args.overrides, weights=args.weights, device=args.device)
@@ -266,7 +277,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
     cfg, dm = run.cfg, run.dm
-    eval_cfg = EvalConfig(max_cells=args.max_cells, tier3=not args.no_tier3, exclude_targets=not args.include_targets, seed=args.seed)
+    eval_cfg = EvalConfig(max_cells=args.max_cells, tier3_max_cells=args.tier3_max_cells, tier3=not args.no_tier3, exclude_targets=not args.include_targets, seed=args.seed)
     suite = PerturbationBenchmarkSuite(dm, eval_cfg)
     predictor = PerturbCFMPredictor(run.model, guidance_weight=args.guidance_weight, n_count_samples=args.n_count_samples, seed=args.seed, name=MODEL_NAME)
     with torch.no_grad():
@@ -290,6 +301,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "solver": cfg.model.ode.solver,
         "n_count_samples": args.n_count_samples,
         "n_per_subgroup": {sg: blocks[sg]["n"] for sg in SUBGROUPS},
+        "tier3_max_cells": model_res.meta.get("tier3_max_cells"),
+        "max_cells": args.max_cells,
     }
 
     out = Path(args.output) if args.output else (Path(args.run_dir) if args.run_dir else ckpt.parent.parent) / "eval" / args.split
